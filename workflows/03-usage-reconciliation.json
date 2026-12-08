@@ -1,0 +1,1597 @@
+{
+  "name": "P3-Reconcile - Overweight & Service Credits (supplier report)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "P3 Reconcile: overweight & service credits",
+        "formDescription": "Upload the supplier report (the .zip from the daily email, or the .csv). Choose the billing window and 'Preview' first. Only DRAFT invoices are ever changed, and only if you choose 'Apply'.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Supplier report (zip or csv)",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".zip,.csv",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Window",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "AUTO"
+                  },
+                  {
+                    "option": "W1"
+                  },
+                  {
+                    "option": "W2"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Mode",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Preview only (dry run)"
+                  },
+                  {
+                    "option": "Apply to draft invoices"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "AsOfDate",
+              "fieldType": "text",
+              "placeholder": "optional, YYYY-MM-DD (leave blank for today)",
+              "requiredField": false
+            }
+          ]
+        },
+        "options": {},
+        "authentication": "basicAuth"
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        220
+      ],
+      "id": "78b904e8-93a9-5f21-a1be-f0d47c95694f",
+      "name": "Form Trigger - Upload Supplier Report",
+      "webhookId": "e0a0e936-6247-5f51-b97a-74e375abad5e"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        400
+      ],
+      "id": "15d5f3d4-7539-5cc5-b8cb-3282cb01b9b3",
+      "name": "Execute Workflow Trigger"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Entry from the upload form: only an explicit \"Apply\" choice can change invoices. Anything else is a preview.\nconst it = $input.first(); const j = it.json || {}; const bin = it.binary || {};\nconst key = Object.keys(bin)[0];\nif (!key) throw new Error('No report file was received');\nconst fileName = String(bin[key].fileName || '').toLowerCase();\nconst params = {\n  ClientID: 'DEMO_CLIENT', RunType: String(j['Window'] || 'AUTO').toUpperCase(), AsOfDate: String(j['AsOfDate'] || '').trim(),\n  DryRun: !/^apply/i.test(String(j['Mode'] || '')), FileName: fileName, IsZip: fileName.endsWith('.zip'),\n};\nreturn [{ json: params, binary: { report: bin[key] } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        220
+      ],
+      "id": "bc478e74-e786-58a3-ba9f-d808bcf7cd2f",
+      "name": "Prepare Input"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.IsZip }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        760,
+        220
+      ],
+      "id": "50ecdf7e-cb69-5b97-8be8-24fa7f3cabb8",
+      "name": "Is Zip?"
+    },
+    {
+      "parameters": {
+        "operation": "decompress",
+        "binaryPropertyName": "report",
+        "outputPrefix": "file_"
+      },
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        1020,
+        140
+      ],
+      "id": "12964c0d-1684-53ae-9929-85b32a465ed9",
+      "name": "Decompress Zip"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Turns the uploaded file (csv, or the csv inside the zip) into text.\nconst item = $input.first();\nconst keys = Object.keys(item.binary || {});\nconst key = keys.find((k) => /^file_0$/.test(k)) || keys.find((k) => /csv/i.test(String((item.binary[k] || {}).fileName || ''))) || keys[0];\nif (!key) throw new Error('No file found to read');\nconst buf = await this.helpers.getBinaryDataBuffer(0, key);\nconst text = buf.toString('utf8');\nif (!/Customer Number/.test(text.slice(0, 400))) throw new Error('This does not look like the supplier report (no \"Customer Number\" header in the first line)');\nreturn [{ json: { csvText: text, bytes: buf.length } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        220
+      ],
+      "id": "468493c2-ccbd-54e3-8fc0-e860c0dd044a",
+      "name": "Read Report Text"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Which billing window is being reconciled: W1 = 1st to 15th, W2 = 16th to the end of the month.\n// Australia/Sydney is the business timezone.\n// Entry points: the upload form or a call from another workflow (everything in the item).\n// Daily = true is the automatic daily check. AutoApply = true applies new lines to the draft invoices\n// of this window (safe to run every day). Without AutoApply the run is a preview that never edits.\nlet input = $input.first().json || {};\ntry { input = { ...$('Prepare Input').first().json, csvText: input.csvText }; } catch (e) { /* not started from the form */ }\nconst truthy = (v) => v === true || String(v).toLowerCase() === 'true';\nconst ClientID = String(input.ClientID || '').trim();\n// There is no default client: a run that names no client stops.\nif (!ClientID) throw new Error('No ClientID in the run: the client must be named (there is no default client)');\nconst Daily = truthy(input.Daily);\nconst AutoApplyRequested = Daily && truthy(input.AutoApply);\nconst sydneyToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' });\nconst asOf = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(input.AsOfDate || '')) ? String(input.AsOfDate) : sydneyToday;\nlet [y, m, d] = asOf.split('-').map(Number);\nlet runType = String(input.RunType || 'AUTO').toUpperCase();\nif (!['AUTO', 'W1', 'W2'].includes(runType)) throw new Error(`Window must be AUTO, W1 or W2 (got '${input.RunType}')`);\nif (runType === 'AUTO') {\n  if (Daily) runType = d <= 15 ? 'W1' : 'W2';                       // the window that contains today\n  else if (d >= 10 && d <= 20) runType = 'W1';                      // uploaded around the mid-month invoice day\n  else if (d >= 21) runType = 'W2';                                 // around the month-end invoice day\n  else { runType = 'W2'; m -= 1; if (m === 0) { m = 12; y -= 1; } } // 1st to 9th: the previous month's second window\n}\n// The automatic update starts the day after the invoice run (13th to 15th, or the 27th onwards).\n// On every other day the daily e-mail is a preview. IgnoreApplyDay = true is only for tests.\nconst dayOfAsOf = Number(asOf.slice(8, 10));\nconst applyDayOk = runType === 'W1' ? (dayOfAsOf >= 13 && dayOfAsOf <= 15) : dayOfAsOf >= 27;\n// ApplyPausedUntil pauses the automatic update until a date.\n// The pause ends by itself on that date.\nconst pausedUntil = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(input.ApplyPausedUntil || '')) ? String(input.ApplyPausedUntil) : '2000-01-01';\nconst applyPaused = asOf < pausedUntil;\nconst AutoApply = AutoApplyRequested && !applyPaused && (truthy(input.IgnoreApplyDay) || applyDayOk);\nconst pad = (n) => String(n).padStart(2, '0');\nconst lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();\nconst startDay = runType === 'W1' ? 1 : 16;\nconst rangeStart = `${y}-${pad(m)}-${pad(startDay)}`;\nconst rangeEnd = `${y}-${pad(m)}-${runType === 'W1' ? '15' : pad(lastDay)}`;\nconst back = new Date(Date.UTC(y, m - 1, startDay - 30));\nconst ledgerFrom = `DateTime(${back.getUTCFullYear()}, ${back.getUTCMonth() + 1}, ${back.getUTCDate()})`;\nconst only = Array.isArray(input.OnlyCustomerIDs) ? input.OnlyCustomerIDs.map(String) : (input.OnlyCustomerIDs ? String(input.OnlyCustomerIDs).split(',').map((s) => s.trim()).filter(Boolean) : []);\nreturn [{ json: {\n  ClientID, RunType: runType, AsOfDate: asOf, rangeStart, rangeEnd, Daily, AutoApply, AutoApplyRequested, ApplyDayOk: applyDayOk, ApplyPaused: AutoApplyRequested && applyPaused, ApplyPausedUntil: pausedUntil, DryRun: Daily ? !AutoApply : (input.DryRun === undefined ? true : truthy(input.DryRun)), OnlyCustomerIDs: only,\n  csvText: input.csvText, xeroWhere: `Type==\"ACCREC\" && Date >= ${ledgerFrom}`,\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ],
+      "id": "7bde785a-e540-533f-ace5-3e4454f3d711",
+      "name": "Normalize Recon Params"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "CUSTOMER_MASTER",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Recon Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "Status",
+              "condition": "ilike",
+              "keyValue": "ACTIV%"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1800,
+        300
+      ],
+      "id": "9e125da6-dac6-5aeb-afa8-05f5f7c51717",
+      "name": "Supabase - Get Active Customers",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "SERVICE_MASTER",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Recon Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "Status",
+              "condition": "ilike",
+              "keyValue": "ACTIV%"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2060,
+        300
+      ],
+      "id": "a977469f-d662-59d8-931f-57f13e790b10",
+      "name": "Supabase - Get Active Services",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_XERO_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.Invoices || $response.body.Invoices.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 40,
+              "requestInterval": 1100
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "={{ $('Normalize Recon Params').first().json.xeroWhere }}"
+            },
+            {
+              "name": "Statuses",
+              "value": "DRAFT,SUBMITTED,AUTHORISED,PAID"
+            },
+            {
+              "name": "order",
+              "value": "InvoiceNumber"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2320,
+        300
+      ],
+      "id": "cb6d89cc-e82d-516a-bd7e-d040f157e2ce",
+      "name": "Xero - Get Invoices For Ledger",
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Reconciliation core: daily supplier report -> overweight and service credit lines for the customer's draft invoice.\n// Pure functions (no I/O) so they can be tested offline. Plain calendar maths, timezone independent.\n\nfunction parseCsv(text) {\n  const rows = []; let row = [], f = '', q = false;\n  for (let i = 0; i < text.length; i++) {\n    const c = text[i];\n    if (q) { if (c === '\"') { if (text[i + 1] === '\"') { f += '\"'; i++; } else q = false; } else f += c; }\n    else if (c === '\"') q = true;\n    else if (c === ',') { row.push(f); f = ''; }\n    else if (c === '\\n') { row.push(f); rows.push(row); row = []; f = ''; }\n    else if (c !== '\\r') f += c;\n  }\n  if (f !== '' || row.length) { row.push(f); rows.push(row); }\n  const head = (rows.shift() || []).map((h) => h.replace(/^﻿/, '').trim());\n  return rows.filter((r) => r.length > 1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));\n}\n\nfunction padSupplier(s) {\n  s = String(s ?? '').trim();\n  const m = s.match(/^(\\d+)\\.(\\d+)([A-Za-z]?)$/);\n  return m ? `${m[1]}.${m[2].padEnd(3, '0')}${m[3].toUpperCase()}` : s;\n}\nconst num = (v) => { const n = Number(String(v ?? '').replace(/,/g, '').trim()); return Number.isFinite(n) ? n : 0; };\nconst normName = (s) => String(s ?? '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');\nconst round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;\nfunction ymd(d) { return d.toISOString().slice(0, 10); }\nfunction parseReportDate(s) { const m = String(s || '').trim().match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{2,4})$/); if (!m) return null; let y = +m[3]; if (y < 100) y += 2000; return `${y}-${String(+m[2]).padStart(2, '0')}-${String(+m[1]).padStart(2, '0')}`; }\nfunction shiftDays(iso, n) { const [y, m, d] = iso.split('-').map(Number); return ymd(new Date(Date.UTC(y, m - 1, d + n))); }\n\nconst WASTE_CODE = (desc) => {\n  const d = String(desc || '').toLowerCase();\n  if (d.includes('general')) return 'GW';\n  if (d.includes('cardboard') || d.includes('paper')) return 'CB';\n  if (d.includes('comingle') || d.includes('commingle')) return 'CM';\n  if (d.includes('organic')) return 'OR';\n  if (d.includes('dry mixed')) return 'DD';\n  return String(desc || '').trim().toUpperCase();\n};\nfunction contLitres(ct) {\n  const s = String(ct || '').trim().toLowerCase().replace(/\\s+/g, '');\n  let m = s.match(/^([\\d.]+)l$/); if (m) return Math.round(parseFloat(m[1]));\n  m = s.match(/^([\\d.]+)m3$/); if (m) return Math.round(parseFloat(m[1]) * 1000);\n  return null;\n}\nfunction binLitres(b) { const n = parseFloat(String(b ?? '').replace(/l$/i, '')); if (!Number.isFinite(n)) return null; return n < 20 ? Math.round(n * 1000) : Math.round(n); }\n// Which master data service a report row belongs to. A supplier waste name set on the service wins.\n// Without one, a 'Dry Mixed' booking can match the general waste bin of the same size (its overweight waits for confirmation).\nfunction bookingServices(cands, desc, cont) {\n  const name = String(desc || '').trim().toLowerCase(), L = contLitres(cont), waste = WASTE_CODE(desc);\n  const named = cands.filter((x) => x.supplierName && x.supplierName === name && (x.litres === null || L === null || x.litres === L));\n  if (named.length) return { waste: named[0].waste, c: named, alias: false };\n  let c = cands.filter((x) => x.waste === waste);\n  if (!c.length && waste === 'DD' && L !== null) { const gw = cands.filter((x) => x.waste === 'GW' && x.litres === L); if (gw.length === 1) return { waste: 'GW', c: gw, alias: true }; }\n  if (c.length > 1) { const byBin = c.filter((x) => x.litres === L); if (byBin.length) c = byBin; }\n  return { waste, c, alias: false };\n}\nfunction fmtDMY(iso) { const [y, m, d] = iso.split('-').map(Number); return `${d}/${m}/${y}`; }\nfunction fmtDMYshort(iso) { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; }\n// every date a line description might carry: 16/7/2026, 16/07/26, 2026-07-16\nfunction datesInText(t) {\n  const out = new Set(); const s = String(t || '');\n  for (const m of s.matchAll(/(\\d{1,2})\\/(\\d{1,2})\\/(\\d{2,4})/g)) { let y = +m[3]; if (y < 100) y += 2000; out.add(`${y}-${String(+m[2]).padStart(2, '0')}-${String(+m[1]).padStart(2, '0')}`); }\n  for (const m of s.matchAll(/(\\d{4})-(\\d{2})-(\\d{2})/g)) out.add(`${m[1]}-${m[2]}-${m[3]}`);\n  return out;\n}\n\nconst STOP = new Set(['the', 'pty', 'ltd', 'and', 'co', 'living', 'demo', 'waste', 'vic', 'act', 'qld', 'nsw']);\nconst toks = (x) => [...new Set((String(x ?? '').toLowerCase().replace(/&/g, ' and ').match(/[a-z0-9]+/g) || []).filter((t) => !STOP.has(t)))];\nfunction lev(a, b) { const m = a.length, n = b.length; if (!m) return n; if (!n) return m; let prev = Array.from({ length: n + 1 }, (_, j) => j); for (let i = 1; i <= m; i++) { const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } return prev[n]; }\nconst tokEq = (a, b) => a === b || (Math.min(a.length, b.length) >= 5 && 1 - lev(a, b) / Math.max(a.length, b.length) >= 0.8);\nfunction nameSim(a, b) { const A = toks(a), B = toks(b); if (!A.length || !B.length) return 0; return A.filter((t) => B.some((u) => tokEq(t, u))).length / Math.min(A.length, B.length); }\n\n// ---- strict writer (style = 'strict') ----\n// New lines use the same wording as the existing overweight lines ('Overweight' + service date).\n// Each new line is placed after the service line of its date. Xero moves a line sent without a LineItemID\n// to the top, so every line is sent without one, in the final order. Service credits are listed, not written.\n// A draft that was saved after the system created it is never touched.\n// If that cannot be proved, nothing is written.\nconst TOUCH_GRACE_MS = 120000;\n// a time stamp counts only when it states its time zone; otherwise it is treated as unknown (fail closed)\nconst hasTz = (s) => /[T ]\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?\\s*(Z|[+-]\\d{2}(:?\\d{2})?)$/i.test(String(s || '').trim());\nfunction strictTs(s) { if (!hasTz(s)) return null; const t = Date.parse(String(s).trim()); return Number.isFinite(t) ? t : null; }\nfunction xeroUpdatedMs(inv) {\n  const m = String((inv && inv.UpdatedDateUTC) || '').match(/Date\\((\\d+)/);\n  if (m) return Number(m[1]);\n  return strictTs(inv && inv.UpdatedDateUTCString);\n}\nconst descOf = (l) => String((l && l.Description) || '');\nconst isOwOrCreditLine = (l, itemOverweight = '4730') => String((l && l.ItemCode) || '') === itemOverweight || /overweight/i.test(descOf(l)) || /^service credit/i.test(descOf(l));\n// current = the draft's lines (as Xero returned them), news = [{ date, line }]; returns the final order as [{ k: existing line } | { n: new line }]\nfunction finalOrder(current, news, itemOverweight = '4730') {\n  const work = (current || []).map((l) => ({ k: l }));\n  for (const nw of news) {\n    const tag = `Service Date: ${nw.date}`;\n    const svc = []; work.forEach((w, i) => { if (w.k && !isOwOrCreditLine(w.k, itemOverweight) && descOf(w.k).includes(tag)) svc.push(i); });\n    const gw = svc.filter((i) => descOf(work[i].k).includes('General Waste'));\n    const at = gw.length ? gw[0] : (svc.length ? svc[0] : null);\n    if (at === null) { work.push({ n: nw }); continue; }\n    let pos = at + 1;\n    while (pos < work.length && work[pos].n) pos++;\n    work.splice(pos, 0, { n: nw });\n  }\n  return work;\n}\nconst keptLineBody = (l) => {\n  const o = { ItemCode: l.ItemCode, Description: l.Description, Quantity: l.Quantity, UnitAmount: l.UnitAmount, TaxType: l.TaxType };\n  if (l.AccountCode) o.AccountCode = l.AccountCode;\n  if (l.DiscountRate) o.DiscountRate = l.DiscountRate;\n  if (l.DiscountAmount) o.DiscountAmount = l.DiscountAmount;\n  if (Array.isArray(l.Tracking) && l.Tracking.length) o.Tracking = l.Tracking.filter(Boolean).map((t) => ({ Name: t.Name, Option: t.Option }));\n  return o;\n};\n\nfunction reconcile({ rows, customers, nameUniverse = null, services, invoices, rangeStart, rangeEnd, asOf, lookbackDays = 3, itemOverweight = '4730', itemCredit = '5001', ledgerRows = [], runEvent = null, style = 'engine', applyCredits = false, guardTouched = true, carryOver = false, requireHistory = false }) {\n  const custById = new Map(customers.map((c) => [c.CustomerID, c]));\n  // service index by padded supplier number\n  const svcBySup = new Map();\n  for (const s of services) {\n    if (!custById.has(s.CustomerID)) continue;\n    const a = s.Attributes || {};\n    const rec = { CustomerID: s.CustomerID, ServiceID: s.ServiceID, sup: padSupplier(s.SupplierCustomerNumber), waste: String(a.WasteType || '').toUpperCase(), litres: binLitres(a.BinSize),\n      allowance: a.WeightAllowance === undefined || a.WeightAllowance === null || a.WeightAllowance === '' ? null : num(a.WeightAllowance),\n      rate: a.OverweightRate === undefined || a.OverweightRate === null || a.OverweightRate === '' ? null : num(a.OverweightRate), price: typeof s.SalePerBin === 'number' ? s.SalePerBin : null,\n      itemCode: String(a.ItemCode || '').trim(), supplierName: String(a.SupplierWasteName || '').trim().toLowerCase() };\n    if (rec.allowance !== null && !(Number.isFinite(rec.allowance) && rec.allowance > 0)) rec.allowance = null;      // zero, negative or text allowances would charge the full weight\n    if (rec.rate !== null && !(Number.isFinite(rec.rate) && rec.rate > 0)) rec.rate = null;\n    if (!rec.sup) continue;\n    if (!svcBySup.has(rec.sup)) svcBySup.set(rec.sup, []);\n    svcBySup.get(rec.sup).push(rec);\n  }\n  // the customer's fuel levy percentage, used to cover overweight in the draft's levy line\n  const levyPctByCust = new Map();\n  for (const s of [...services].sort((a, b) => (parseInt(String(a.ServiceID).replace(/\\D/g, ''), 10) || 0) - (parseInt(String(b.ServiceID).replace(/\\D/g, ''), 10) || 0))) {\n    const v = Number(String((s.Attributes || {}).FuelLevy ?? '').trim().replace('%', ''));\n    if (Number.isFinite(v) && v > 0 && !levyPctByCust.has(s.CustomerID)) levyPctByCust.set(s.CustomerID, v <= 1 ? v * 100 : v);\n  }\n  const strict = style === 'strict';\n  const windowLow = shiftDays(rangeStart, -lookbackDays);\n  // The report day itself is not finished when the report arrives, and a draft is written once,\n  // so only earlier days are used.\n  const lastDay = strict ? shiftDays(asOf, -1) : asOf;\n  const high = lastDay < rangeEnd ? lastDay : rangeEnd;\n  const stats = { reportRows: rows.length, inScope: 0, statusSkipped: 0, outOfWindow: 0, unknownSupplier: {}, noService: [], ambiguous: [], noAllowanceOrRate: [], reportDayRows: 0 };\n  // a renamed or missing report column is reported instead of reading as 'no events'\n  const REQUIRED_COLUMNS = ['Date', 'Customer Number', 'Name', 'Waste Type Description', 'Cont. Type', 'Qty Sch.', 'Qty. Serviced', 'Weight', 'Status-Booking'];\n  stats.reportColumnsMissing = rows.length ? REQUIRED_COLUMNS.filter((k) => !(k in rows[0])) : [];\n  const ow = new Map(), cr = new Map();   // key -> event\n  const owSeen = new Set(), owRepeats = [];   // identical overweight rows are counted once, the repeats are listed\n  const crServed = new Map();             // customer|date|item -> bins really serviced that day\n  for (const r of rows) {\n    const date = parseReportDate(r['Date']); if (!date) continue;\n    if (String(r['Cont. Type'] || '').trim().toUpperCase() === 'CREDIT') continue;      // a supplier credit note, not a service\n    if (strict && date === asOf && date >= rangeStart && date <= rangeEnd) stats.reportDayRows++;\n    if (date < windowLow || date > high) { stats.outOfWindow++; continue; }\n    if (!['I', 'C', 'F'].includes(String(r['Status-Booking']).trim())) { stats.statusSkipped++; continue; }\n    stats.inScope++;\n    const sup = padSupplier(r['Customer Number']);\n    const cands = svcBySup.get(sup);\n    if (!cands) { const k = `${sup} ${r['Name']}`; stats.unknownSupplier[k] = (stats.unknownSupplier[k] || 0) + 1; continue; }\n    const hit = bookingServices(cands, r['Waste Type Description'], r['Cont. Type']);\n    const waste = hit.waste, c = hit.c;\n    if (c.length === 0) { stats.noService.push({ sup, name: r['Name'], date, waste: r['Waste Type Description'] }); continue; }\n    if (c.length > 1 && new Set(c.map((x) => `${x.allowance}|${x.rate}|${x.price}`)).size > 1) { stats.ambiguous.push({ sup, name: r['Name'], date, waste, cont: r['Cont. Type'] }); continue; }\n    const svc = c[0];\n    const cust = custById.get(svc.CustomerID);\n    if (nameSim(r['Name'], cust.SiteName) < 0.5) { stats.nameMismatch = stats.nameMismatch || {}; const k = `${sup}: report '${String(r['Name']).replace(/^demo\\s*waste(\\s*services)?\\s*-?\\s*/i, '')}' vs master ${svc.CustomerID} '${cust.SiteName}'`; stats.nameMismatch[k] = (stats.nameMismatch[k] || 0) + 1; continue; }\n    const served = num(r['Qty. Serviced']), sched = num(r['Qty Sch.']), weight = num(r['Weight']);\n    // overweight: weight recorded by the supplier minus the contracted allowance x bins serviced\n    // A booking with a weight but no bin serviced would be charged at its full weight: shown for review, never charged.\n    if (weight > 0 && !(served > 0)) (stats.weightWithoutBins = stats.weightWithoutBins || []).push({ CustomerID: svc.CustomerID, date, waste, weight });\n    else if (weight > 0) {\n      if (svc.allowance === null || svc.rate === null) stats.noAllowanceOrRate.push({ CustomerID: svc.CustomerID, date, waste, weight, served });\n      else {\n        const kg = weight - served * svc.allowance;\n        if (kg > 0 && svc.rate > 0) {\n          // an identical repeat of a booking is counted once and never charged twice; the repeat is listed\n          const dupKey = `${sup}|${date}|${waste}|${contLitres(r['Cont. Type'])}|${served}|${weight}`;\n          if (owSeen.has(dupKey)) owRepeats.push({ CustomerID: svc.CustomerID, date, kg: round2(kg) });\n          else {\n            owSeen.add(dupKey);\n            const k = `${svc.CustomerID}|${date}|${svc.rate}`;\n            const e = ow.get(k) || { type: 'OVERWEIGHT', CustomerID: svc.CustomerID, date, rate: svc.rate, kg: 0, bins: 0, rows: 0, waste: new Set() };\n            e.kg += kg; e.bins += served; e.rows++; e.waste.add(svc.waste); if (hit.alias) e.needsOk = true; ow.set(k, e);\n          }\n        }\n      }\n    }\n    { const sk = `${svc.CustomerID}|${svc.itemCode}|${date}`; crServed.set(sk, (crServed.get(sk) || 0) + served); }\n    // service credit: fewer bins serviced than scheduled -> credit the customer's contracted price per bin\n    if (sched > served && svc.price !== null) {\n      const k = `${svc.CustomerID}|${date}|${svc.waste}|${svc.price}`;\n      const e = cr.get(k) || { type: 'CREDIT', CustomerID: svc.CustomerID, date, waste: svc.waste, price: svc.price, itemCode: svc.itemCode, missed: 0, rows: 0 };\n      e.missed += sched - served; e.rows++; cr.set(k, e);\n    }\n  }\n  // ledger: what is already on any recent invoice for that customer (system lines or hand-typed ones)\n  const byContactId = new Map(), byName = new Map(), nameOwners = new Map(), contactOwners = new Map();\n  for (const c of (nameUniverse || customers)) { if (c.XeroContactID) { const ck = String(c.XeroContactID); if (!contactOwners.has(ck)) contactOwners.set(ck, []); contactOwners.get(ck).push(c.CustomerID); } const nk = normName(c.SiteName); if (!nameOwners.has(nk)) nameOwners.set(nk, []); nameOwners.get(nk).push(c.CustomerID); }\n  // a Xero contact id carried by two customers decides nothing\n  for (const [ck, ids] of contactOwners) if (ids.length === 1) byContactId.set(ck, ids[0]);\n  // a site name counts only when exactly one customer carries it\n  for (const [nk, ids] of nameOwners) if (ids.length === 1) byName.set(nk, ids[0]);\n  const sameName = (name) => { const ids = nameOwners.get(normName(name)) || []; return ids.length > 1 ? ids : null; };\n  // customer|date of overweight lines on invoices that cannot be tied to one customer: never counted as applied\n  const uncertainOw = new Set();\n  // customers with an undated overweight line on such an invoice: all their overweight events are held\n  const uncertainAll = new Set();\n  const owOn = new Map(), runOwOn = new Map();   // customer|date -> kg already on the invoices / on this run's own drafts\n  // An invoice belongs to a customer by (1) the invoice ledger, (2) its Reference, (3) the Xero contact,\n  // (4) the contact name. A hand-moved contact cannot hide an invoice from this check.\n  const ledgerInv = new Map(); for (const r of ledgerRows || []) if (r && r.XeroInvoiceNumber && r.CustomerID) ledgerInv.set(r.XeroInvoiceNumber, r.CustomerID);\n  const createdMs = new Map();   // invoice number -> when the system created it (earliest ledger row)\n  for (const r of ledgerRows || []) if (r && r.XeroInvoiceNumber && r.CreatedDate) { const t = strictTs(r.CreatedDate); if (t !== null && (!createdMs.has(r.XeroInvoiceNumber) || t < createdMs.get(r.XeroInvoiceNumber))) createdMs.set(r.XeroInvoiceNumber, t); }\n  // a reference naming any active customer is a strong key, also in a scoped run\n  const universeIds = new Set((nameUniverse || customers).map((c) => c.CustomerID));\n  const refId = (x) => { const m = String(x || '').trim().toUpperCase().match(/^(ID\\d+)R?$/); return m && universeIds.has(m[1]) ? m[1] : null; };\n  const custOfInvoice = (inv) => ledgerInv.get(inv.InvoiceNumber) || refId(inv.Reference) || (inv.Contact && byContactId.get(inv.Contact.ContactID)) || (inv.Contact && byName.get(normName(inv.Contact.Name))) || null;\n  const applied = { OW: new Set(), CR: new Set() };\n  const owHistory = new Set();   // customers already billed overweight on earlier invoices\n  const owStyle = new Map();     // customer -> how their overweight lines are usually worded ('Overweight (n Bins)' or 'Overweight')\n  const drafts = new Map();\n  const billedQty = new Map();   // customer|item|service date -> quantity billed on any invoice (service lines only)\n  const runRows = runEvent ? (ledgerRows || []).filter((r) => r && r.SourceEventID === runEvent) : [];\n  const runInvNums = new Set(runRows.map((r) => r.XeroInvoiceNumber));\n  const useLedger = runRows.length > 0;\n  const invByNumber = new Map(invoices.filter(Boolean).map((i) => [i.InvoiceNumber, i]));\n  const notDraft = new Map();    // customer -> invoice of this run that is no longer a draft\n  if (useLedger) for (const r of runRows) {\n    const inv = invByNumber.get(r.XeroInvoiceNumber); if (!inv) continue;\n    const st = String(inv.Status || '').toUpperCase();\n    if (st === 'DRAFT') { if (!drafts.has(r.CustomerID)) drafts.set(r.CustomerID, []); if (!drafts.get(r.CustomerID).includes(inv)) drafts.get(r.CustomerID).push(inv); }      // a ledger row inserted twice must not look like two drafts\n    else if (st !== 'DELETED' && st !== 'VOIDED') notDraft.set(r.CustomerID, inv);\n  }\n  for (const inv of invoices) {\n    if (!inv) continue;\n    const st = String(inv.Status || '').toUpperCase(); if (st === 'DELETED' || st === 'VOIDED') continue;\n    const cid = custOfInvoice(inv);\n    if (!cid) {   // no strong key: these lines may belong to another site with the same name, so none counts as applied\n      const sharers = (inv.Contact && sameName(inv.Contact.Name)) || customers.map((c) => c.CustomerID);\n      if (sharers) for (const l of (Array.isArray(inv.LineItems) ? inv.LineItems : [])) {\n        if (!l || typeof l !== 'object') continue;\n        if (String(l.ItemCode || '').trim() === itemOverweight || /overweight/i.test(String(l.Description || ''))) { const dl = [...datesInText(l.Description)]; for (const sid of sharers) { if (!dl.length) uncertainAll.add(sid); for (const d of dl) uncertainOw.add(`${sid}|${d}`); } }\n      }\n      continue;\n    }\n    for (const l of (Array.isArray(inv.LineItems) ? inv.LineItems : [])) {\n      if (!l || typeof l !== 'object') continue;\n      const code = String(l.ItemCode || '').trim(), desc = String(l.Description || '');\n      const isOw = code === itemOverweight || /overweight/i.test(desc), isCr = code === itemCredit || /service credit/i.test(desc);\n      if (!isOw && !isCr) {\n        const sd = desc.match(/Service Date:\\s*(\\d{4}-\\d{2}-\\d{2})/);\n        if (sd && code && code !== '4750' && Number(l.UnitAmount) > 0 && Number(l.Quantity) > 0) { const bk = `${cid}|${code}|${sd[1]}`; billedQty.set(bk, (billedQty.get(bk) || 0) + Number(l.Quantity)); }\n        continue;\n      }\n      for (const d of datesInText(desc)) applied[isOw ? 'OW' : 'CR'].add(`${cid}|${d}`);\n      if (isOw) {   // kg already on the invoice for that day, compared later with the latest report\n        const sd = desc.match(/Service Date:\\s*(\\d{4}-\\d{2}-\\d{2})/), od = sd ? sd[1] : [...datesInText(desc)][0];\n        if (od) { const ok = `${cid}|${od}`, q = Number(l.Quantity) || 0; owOn.set(ok, (owOn.get(ok) || 0) + q); if (runInvNums.has(inv.InvoiceNumber)) runOwOn.set(ok, (runOwOn.get(ok) || 0) + q); }\n      }\n      if (isOw && !(runInvNums && runInvNums.has(inv.InvoiceNumber))) {\n        owHistory.add(cid);\n        if (/service date:/i.test(desc)) { const w = owStyle.get(cid) || { bins: 0, plain: 0 }; if (/overweight\\s*\\(\\s*\\d+\\s*bins?\\s*\\)/i.test(desc)) w.bins++; else w.plain++; owStyle.set(cid, w); }\n      }\n    }\n    const idate = String(inv.DateString || '').slice(0, 10);\n    // the strict writer edits only the drafts that the ledger names for this run\n    if (!strict && !useLedger && st === 'DRAFT' && idate >= rangeStart && idate <= rangeEnd) { if (!drafts.has(cid)) drafts.set(cid, []); drafts.get(cid).push(inv); }\n  }\n  // A service credit is due only for bins that were billed beyond what was serviced that day\n  // (found on the customer's invoices by item code and service date).\n  stats.creditsNotDue = []; stats.creditsUnverifiable = [];\n  for (const [k, e] of [...cr]) {\n    if (!e.itemCode) { stats.creditsUnverifiable.push({ CustomerID: e.CustomerID, date: e.date, waste: e.waste }); cr.delete(k); continue; }\n    const served = crServed.get(`${e.CustomerID}|${e.itemCode}|${e.date}`) || 0;\n    const billed = billedQty.get(`${e.CustomerID}|${e.itemCode}|${e.date}`) || 0;\n    const due = Math.min(e.missed, billed - served);\n    if (due > 0) e.missed = due; else { stats.creditsNotDue.push({ CustomerID: e.CustomerID, date: e.date, waste: e.waste, scheduled: e.missed + served, served, billed }); cr.delete(k); }\n  }\n  const events = [...ow.values(), ...cr.values()].sort((a, b) => a.CustomerID.localeCompare(b.CustomerID) || a.date.localeCompare(b.date));\n  const already = [], pending = new Map(), uncertainEv = [];\n  for (const e of events) {\n    if (applied[e.type === 'OVERWEIGHT' ? 'OW' : 'CR'].has(`${e.CustomerID}|${e.date}`)) { already.push(e); continue; }\n    if (e.type === 'OVERWEIGHT' && (uncertainAll.has(e.CustomerID) || uncertainOw.has(`${e.CustomerID}|${e.date}`))) { uncertainEv.push(e); continue; }\n    if (!pending.has(e.CustomerID)) pending.set(e.CustomerID, []);\n    pending.get(e.CustomerID).push(e);\n  }\n  const updates = [], review = [], creditsHeld = [];\n  // a date that cannot be read is reported, never silently dropped\n  const undated = rows.filter((r) => String(r['Customer Number'] || '').trim() && String(r['Date'] || '').trim() && !parseReportDate(r['Date']));\n  const undatedWeighed = undated.filter((r) => num(r['Weight']) > 0).length;\n  if (strict && !stats.reportColumnsMissing.length && (undatedWeighed || undated.length > Math.max(3, rows.length * 0.05))) review.push({ CustomerID: '(all)', code: 'REPORT_DATES_UNREADABLE', detail: `${undated.length} ${undated.length === 1 ? 'row of the supplier report has' : 'rows of the supplier report have'} a date that is not day/month/year (first one: '${String(undated[0]['Date']).slice(0, 20).replace(/-/g, ' - ')}'), ${undatedWeighed} of them with a weight: check the overweight of those bookings by hand` });\n  if (strict && stats.reportColumnsMissing.length) review.push({ CustomerID: '(all)', code: 'REPORT_COLUMNS_MISSING', detail: `the supplier report has no column ${stats.reportColumnsMissing.map((k) => `'${k}'`).join(', ')} - the weights / bookings cannot be read, so NO overweight was worked out from this report: ask the supplier what changed in the report` });\n  // Control total: every overweight event ends written, already on an invoice, or listed with a reason.\n  const disposed = new Set(), wrote = new Set();      // the event objects themselves, so two events of one customer on one date are never mixed up\n  const listed = (list) => { for (const e of list || []) disposed.add(e); return true; };\n  const waiting = new Set(), evOfUpdate = new Map();      // waiting = events whose draft invoices do not exist yet; evOfUpdate = update -> its events\n  const evLine = (e) => (e.type === 'OVERWEIGHT' ? `${e.date} ${Math.round(e.kg * 100) / 100} kg` : `${e.date} credit`);\n  const evTxt = (list) => { const ow = (list || []).filter((e) => e && e.type === 'OVERWEIGHT'); return ow.length ? ` [events: ${ow.map(evLine).join(', ')}]` : ''; };      // every listing names its events: 'listed' must mean 'visible'\n  // an event that could belong to several same-name sites is listed, never written\n  const uncByCust = new Map(); for (const e of uncertainEv) { if (!uncByCust.has(e.CustomerID)) uncByCust.set(e.CustomerID, []); uncByCust.get(e.CustomerID).push(e); }\n  for (const [cid, list] of uncByCust) { listed(list); review.push({ CustomerID: cid, code: 'OWNER_UNCERTAIN', detail: `${list.length} overweight event(s) (${list.map(evLine).join(', ')}) match an invoice that no strong key ties to one site (name shared or unknown), so it cannot be told which site it belongs to - not written, the reviewer decides` }); }\n  // an overweight already on an invoice is compared with the latest weight: a difference is listed, nothing is changed\n  const coveredDates = new Set(rows.map((r) => parseReportDate(r['Date'])).filter(Boolean));   // the report must hold rows of that date before saying a booking is no longer there\n  const evKg = new Map(); for (const e of events) if (e.type === 'OVERWEIGHT') { const k = `${e.CustomerID}|${e.date}`; evKg.set(k, round2((evKg.get(k) || 0) + Math.round(e.kg * 100) / 100)); }\n  for (const k of new Set(already.filter((e) => e.type === 'OVERWEIGHT').map((e) => `${e.CustomerID}|${e.date}`))) {\n    const delta = round2((evKg.get(k) || 0) - (owOn.get(k) || 0));\n    if (Math.abs(delta) > 0.005) { const [cid, d] = k.split('|'); review.push({ CustomerID: cid, code: 'OVERWEIGHT_CHANGED', detail: `${d}: ${round2(owOn.get(k) || 0)} kg of overweight is on the invoice but the supplier now reports ${round2(evKg.get(k) || 0)} kg (difference ${delta > 0 ? '+' : ''}${delta} kg) - not changed, the reviewer decides` }); }\n  }\n  for (const [k, kg] of runOwOn) if (!evKg.has(k) && custById.has(k.split(\"|\")[0]) && coveredDates.has(k.split(\"|\")[1]) && k.split(\"|\")[1] >= windowLow && k.split(\"|\")[1] <= high) { const [cid, d] = k.split('|'); review.push({ CustomerID: cid, code: 'OVERWEIGHT_NOT_IN_REPORT', detail: `${d}: ${round2(kg)} kg of overweight is on this run's draft but the supplier no longer reports it (weight corrected or removed) - not changed, the reviewer decides` }); }\n  for (const d of owRepeats) review.push({ CustomerID: d.CustomerID, code: 'SUPPLIER_DUPLICATE_ROW', detail: `${d.date}: an identical overweight booking (same bins and weight) appears more than once in the supplier report - counted once (${d.kg} kg), the repeat is not charged again - the reviewer checks it with the supplier` });\n  // overweight on a bin matched by size only is listed until it is confirmed\n  for (const [cid, arr] of pending) {\n    const unsure = arr.filter((e) => e.type === 'OVERWEIGHT' && e.needsOk && !owHistory.has(cid));\n    if (!unsure.length) continue;\n    listed(unsure);\n    review.push({ CustomerID: cid, code: 'OVERWEIGHT_NEEDS_OK', detail: `${unsure.length} overweight event(s) (${unsure.map(evLine).join(', ')}) on a bin the supplier report calls 'Dry Mixed' (general waste here) - not written until you confirm that overweight is charged on it` });\n    const rest = arr.filter((e) => !unsure.includes(e));\n    if (rest.length) pending.set(cid, rest); else pending.delete(cid);\n  }\n  if (strict && !useLedger && pending.size) {      // without ledger rows for this run the system cannot tell its own drafts apart: write nothing\n    const waitOw = [...pending.values()].flat().filter((e) => e.type === 'OVERWEIGHT');\n    review.push({ CustomerID: '(all)', code: 'RUN_NOT_IN_LEDGER', detail: `the invoice ledger has no rows for ${runEvent || 'this run'} (the draft invoices of this window are not created yet, or the run is missing from the ledger) - nothing written yet; ${waitOw.length} overweight event(s) of ${pending.size} customer(s) wait for the drafts and are written on the apply day${waitOw.length ? ': ' + waitOw.slice(0, 200).map((e) => `${e.CustomerID} ${evLine(e)}`).join(', ') + (waitOw.length > 200 ? ` (+${waitOw.length - 200} more)` : '') : ''}` });\n    for (const arr of pending.values()) { listed(arr); for (const e of arr) waiting.add(e); }\n    pending.clear();\n  }\n  for (const [cid, evsAll] of pending) {\n   try {\n    let evs = strict && !applyCredits ? evsAll.filter((e) => e.type === 'OVERWEIGHT') : evsAll;\n    if (strict && !carryOver) {      // events dated before this window belong to a closed invoice: shown, not written\n      const prevWin = evs.filter((e) => e.date < rangeStart);\n      if (prevWin.length) listed(prevWin) && review.push({ CustomerID: cid, code: 'OVERWEIGHT_PREVIOUS_WINDOW', detail: `${prevWin.length} overweight event(s) of the previous window (${prevWin.map((e) => e.date + ' ' + Math.round(e.kg * 100) / 100 + ' kg').join(', ')}) are on no invoice - not written, the reviewer decides` });\n      evs = evs.filter((e) => e.date >= rangeStart);\n    }\n    if (strict && !applyCredits) {\n      const held = evsAll.filter((e) => e.type === 'CREDIT');\n      if (held.length) creditsHeld.push({ CustomerID: cid, events: held.length, detail: held.map((e) => `${e.date} ${e.waste} x${e.missed}`).join(', ') });\n    }\n    if (strict && requireHistory && evs.length && !owHistory.has(cid)) {      // customer never billed overweight before: shown, not written\n      const ow = evs.filter((e) => e.type === 'OVERWEIGHT');\n      if (ow.length) { listed(ow); review.push({ CustomerID: cid, code: 'OVERWEIGHT_NO_HISTORY', detail: `${ow.length} overweight event(s) (${ow.map((e) => e.date + ' ' + Math.round(e.kg * 100) / 100 + ' kg').join(', ')}) but no overweight was billed to this customer on the invoices of the last windows - not written, the reviewer decides` }); evs = evs.filter((e) => e.type !== 'OVERWEIGHT'); }\n    }\n    if (!evs.length) continue;\n    const ds = drafts.get(cid) || [];\n    if (ds.length === 0 && notDraft.has(cid)) { listed(evs); review.push({ CustomerID: cid, code: 'INVOICE_NOT_DRAFT', detail: `${notDraft.get(cid).InvoiceNumber} is ${notDraft.get(cid).Status} and cannot be edited: ${evs.length} event(s) (${evs.map(evLine).join(', ')}) ${strict ? 'are not written - the reviewer decides (they are not carried to the next invoice)' : \"are carried to the next window's draft (3-day look-back)\"}` }); continue; }\n    if (ds.length === 0) { listed(evs); review.push({ CustomerID: cid, code: 'NO_DRAFT_INVOICE', detail: `${evs.length} event(s) (${evs.map(evLine).join(', ')}) but no DRAFT invoice in ${rangeStart}..${rangeEnd} - carried to the next run` }); continue; }\n    if (ds.length > 1) { listed(evs); review.push({ CustomerID: cid, code: 'SEVERAL_DRAFT_INVOICES', detail: `${ds.map((d) => d.InvoiceNumber).join(', ')} - not guessing which one: ${evs.length} event(s) left for review${evTxt(evs)}` }); continue; }\n    const inv = ds[0];\n    if (strict) {\n      // never edit a draft saved by someone after it was created; if this cannot be proved, write nothing\n      if (guardTouched) {\n        const cm = createdMs.get(inv.InvoiceNumber), um = xeroUpdatedMs(inv);\n        if (cm === undefined || um === null) { listed(evs); review.push({ CustomerID: cid, code: 'DRAFT_STATE_UNKNOWN', detail: `${inv.InvoiceNumber}: cannot prove the draft is untouched (ledger time ${cm === undefined ? 'missing' : 'ok'}, Xero update time ${um === null ? 'missing' : 'ok'}) - ${evs.length} overweight event(s) left for review${evTxt(evs)}` }); continue; }\n        if (um > cm + TOUCH_GRACE_MS) { listed(evs); review.push({ CustomerID: cid, code: 'DRAFT_ALREADY_SAVED', detail: `${inv.InvoiceNumber} was saved after the engine created it (someone is working on it, or an earlier automatic update): ${evs.length} overweight event(s) (${evs.map(evLine).join(', ')}) are left for review` }); continue; }\n      }\n      // The update replaces every line of the draft, so the draft must show its own service lines, be tax exclusive and belong to this customer.\n      const cur = inv.LineItems;\n      if (!Array.isArray(cur) || cur.some((l) => !l || typeof l !== 'object') || !cur.some((l) => !isOwOrCreditLine(l, itemOverweight))) { listed(evs); review.push({ CustomerID: cid, code: 'DRAFT_LINES_UNKNOWN', detail: `${inv.InvoiceNumber}: Xero returned no usable service lines for this draft - nothing written, ${evs.length} overweight event(s) left for review${evTxt(evs)}` }); continue; }\n      if (String(inv.LineAmountTypes || '').toLowerCase() !== 'exclusive') { listed(evs); review.push({ CustomerID: cid, code: 'DRAFT_TAX_MODE', detail: `${inv.InvoiceNumber}: the draft is not 'Exclusive' of GST (${inv.LineAmountTypes || 'unknown'}) and the overweight rate is ex-GST - nothing written, ${evs.length} overweight event(s) left for review${evTxt(evs)}` }); continue; }\n      if (!(refId(inv.Reference) === cid || (inv.Contact && byContactId.get(inv.Contact.ContactID) === cid))) { listed(evs); review.push({ CustomerID: cid, code: 'DRAFT_CUSTOMER_MISMATCH', detail: `${inv.InvoiceNumber}: neither the reference (${inv.Reference || 'empty'}) nor the contact (${(inv.Contact && inv.Contact.Name) || 'none'}) matches ${cid} - nothing written, ${evs.length} overweight event(s) left for review${evTxt(evs)}` }); continue; }\n      // one unusable event must not hold back the valid ones of the same customer\n      const okEv = [], badEv = [];\n      for (const e of evs) { const q = Math.round(e.kg * 100) / 100; if (e.type === 'OVERWEIGHT' && Number.isFinite(q) && q > 0 && Number.isFinite(e.rate) && e.rate > 0) okEv.push(e); else badEv.push(e); }\n      if (badEv.length) listed(badEv) && review.push({ CustomerID: cid, code: 'OVERWEIGHT_LINE_INVALID', detail: `${inv.InvoiceNumber}: ${badEv.length} overweight event(s) (${badEv.map(evLine).join(', ')}) have no valid kg or rate - not written` });\n      if (!okEv.length) continue;\n      const hab = owStyle.get(cid), binsWording = !!hab && hab.bins > hab.plain;      // tie or no history = plain wording\n      const owLines = okEv.map((e) => ({ date: e.date, line: { ItemCode: itemOverweight, AccountCode: itemOverweight, Description: `${binsWording && Number.isInteger(e.bins) && e.bins > 1 ? `Overweight (${e.bins} Bins)` : 'Overweight'}\\nService Date: ${e.date}`, Quantity: Math.round(e.kg * 100) / 100, UnitAmount: e.rate, TaxType: 'OUTPUT' } }));\n      const order = finalOrder(cur, owLines, itemOverweight);\n      const bodyLines = order.map((w) => (w.n ? { ...w.n.line } : keptLineBody(w.k)));\n      const newLines = owLines.map(({ line }) => ({ ...line }));\n      if (bodyLines.length !== cur.length + newLines.length || bodyLines.some((l) => 'LineItemID' in l)) { listed(okEv); review.push({ CustomerID: cid, code: 'DRAFT_BODY_MISMATCH', detail: `${inv.InvoiceNumber}: the update could not be built consistently (${bodyLines.length} lines for ${cur.length} + ${newLines.length}) - nothing written${evTxt(okEv)}` }); continue; }\n      // The fuel levy covers overweight too: raise the draft's levy line by the same percentage of the added value,\n      // only when the present levy matches the expected figure. Otherwise it is left as it is and listed.\n      const levyPct = levyPctByCust.get(cid) || 0;\n      const levyAt = bodyLines.map((l, i) => (String(l.ItemCode || '') === '4750' ? i : -1)).filter((i) => i >= 0);\n      let levyAdded = 0;\n      if (levyPct > 30) review.push({ CustomerID: cid, code: 'FUEL_LEVY_NOT_ADJUSTED', detail: `${inv.InvoiceNumber}: the stored fuel levy reads ${levyPct}%, which cannot be right - nothing added; correct the master data` });\n      else if (levyPct > 0 && !levyAt.length) review.push({ CustomerID: cid, code: 'FUEL_LEVY_NOT_ADJUSTED', detail: `${inv.InvoiceNumber}: the customer has a ${levyPct}% fuel levy but the draft has no levy line - add it by hand if it applies` });\n      else if (levyPct > 0) {\n        const base = cur.filter((l) => String(l.ItemCode || '') !== '4750').reduce((t, l) => t + Number(l.Quantity || 0) * Number(l.UnitAmount || 0), 0);\n        const have = levyAt.length === 1 ? Number(bodyLines[levyAt[0]].Quantity || 0) * Number(bodyLines[levyAt[0]].UnitAmount || 0) : NaN;\n        if (Math.abs(have - round2(base * levyPct / 100)) <= 0.02) {\n          const next = round2((base + newLines.reduce((t, l) => t + l.Quantity * l.UnitAmount, 0)) * levyPct / 100);\n          levyAdded = round2(next - have);\n          bodyLines[levyAt[0]] = { ...bodyLines[levyAt[0]], Quantity: 1, UnitAmount: next };\n        } else review.push({ CustomerID: cid, code: 'FUEL_LEVY_NOT_ADJUSTED', detail: `${inv.InvoiceNumber}: the fuel levy on the draft is not ${levyPct}% of its lines, so it was left as it is - add the ${levyPct}% on the overweight by hand if it applies` });\n      }\n      const body = { InvoiceID: inv.InvoiceID, LineItems: bodyLines };\n      if (inv.Reference) body.Reference = inv.Reference;\n      updates.push({ CustomerID: cid, InvoiceID: inv.InvoiceID, InvoiceNumber: inv.InvoiceNumber, ContactName: inv.Contact && inv.Contact.Name,\n        addedOverweight: newLines.length, addedCredits: 0, addedAmount: round2(newLines.reduce((t, l) => t + l.Quantity * l.UnitAmount, 0)), lines: newLines, body,\n        levyAdded, before: { SubTotal: inv.SubTotal, Total: inv.Total, TotalTax: inv.TotalTax, lineCount: cur.length }, firstOverweight: !owHistory.has(cid) });\n      okEv.forEach((e) => { wrote.add(e); disposed.add(e); }); evOfUpdate.set(updates[updates.length - 1], okEv);\n      continue;\n    }\n    // Every new line carries its account explicitly. A service credit is booked against the service's own\n    // item and account as a negative amount.\n    const newLines = evs.map((e) => e.type === 'OVERWEIGHT'\n      ? { ItemCode: itemOverweight, AccountCode: itemOverweight, Description: `${fmtDMY(e.date)} - Overweight (${e.bins} Bin${e.bins === 1 ? '' : 's'})`, Quantity: Math.round(e.kg * 100) / 100, UnitAmount: e.rate, TaxType: 'OUTPUT' }\n      : { ItemCode: e.itemCode || itemCredit, AccountCode: e.itemCode || '', Description: `Service Credit - ${fmtDMYshort(e.date)} / ${e.waste}`, Quantity: e.missed, UnitAmount: -Math.abs(e.price), TaxType: 'OUTPUT' });\n    // existing lines are sent back with their LineItemID so Xero keeps them exactly as they are\n    const existing = (inv.LineItems || []).map((l) => {\n      const o = { ItemCode: l.ItemCode, Description: l.Description, Quantity: l.Quantity, UnitAmount: l.UnitAmount, TaxType: l.TaxType };\n      if (l.LineItemID) o.LineItemID = l.LineItemID;\n      if (l.AccountCode) o.AccountCode = l.AccountCode;\n      if (l.DiscountRate) o.DiscountRate = l.DiscountRate;\n      if (l.DiscountAmount) o.DiscountAmount = l.DiscountAmount;\n      if (Array.isArray(l.Tracking) && l.Tracking.length) o.Tracking = l.Tracking.map((t) => ({ Name: t.Name, Option: t.Option }));\n      return o;\n    });\n    const ref = String(inv.Reference || '').trim();\n    updates.push({ CustomerID: cid, InvoiceID: inv.InvoiceID, InvoiceNumber: inv.InvoiceNumber, ContactName: inv.Contact && inv.Contact.Name,\n      addedOverweight: newLines.filter((l) => l.ItemCode === itemOverweight).length, addedCredits: newLines.filter((l) => /^service credit/i.test(l.Description)).length,\n      addedAmount: round2(newLines.reduce((s, l) => s + l.Quantity * l.UnitAmount, 0)), lines: newLines,\n      body: { InvoiceID: inv.InvoiceID, Reference: /r$/i.test(ref) ? ref : `${ref}R`, LineItems: [...existing, ...newLines] } });\n   } catch (err) {      // one bad record must not stop the other customers\n    if (!strict) throw err;\n    listed(evsAll); review.push({ CustomerID: cid, code: 'CUSTOMER_ERROR', detail: `could not be processed (${String((err && err.message) || err).slice(0, 160)}) - nothing written for this customer${evTxt(evsAll)}` });\n   }\n  }\n  // one draft claimed by two customers: write neither, list both\n  if (strict) {\n    const byInv = new Map();\n    for (const u of updates) { if (!byInv.has(u.InvoiceID)) byInv.set(u.InvoiceID, []); byInv.get(u.InvoiceID).push(u); }\n    for (const us of byInv.values()) {\n      if (us.length < 2) continue;\n      for (const u of us) {\n        const k = updates.indexOf(u); if (k >= 0) updates.splice(k, 1);\n        const evU = evOfUpdate.get(u) || [];\n        for (const e of evU) wrote.delete(e);\n        review.push({ CustomerID: u.CustomerID, code: 'DRAFT_SHARED', detail: `${u.InvoiceNumber} is claimed by ${us.length} customers (${us.map((x) => x.CustomerID).join(', ')}) - nothing written for any of them, check the invoice ledger and the contact: ${evU.length} overweight event(s) left for review${evTxt(evU)}` });\n      }\n    }\n  }\n  // control total: an event that is not written, invoiced or listed is reported loudly\n  const owEv = events.filter((e) => e.type === 'OVERWEIGHT');\n  const alreadySet = new Set(already);\n  const lost = strict ? owEv.filter((e) => !alreadySet.has(e) && !disposed.has(e)) : [];\n  for (const e of lost) review.push({ CustomerID: e.CustomerID, code: 'EVENT_NOT_ACCOUNTED', detail: `overweight ${e.date} ${Math.round(e.kg * 100) / 100} kg is neither written nor listed (control total) - please check it by hand` });\n  stats.control = !strict ? null : { overweightEvents: owEv.length, written: owEv.filter((e) => wrote.has(e)).length, alreadyOnInvoice: owEv.filter((e) => alreadySet.has(e)).length, listedForReview: owEv.filter((e) => disposed.has(e) && !wrote.has(e) && !alreadySet.has(e) && !waiting.has(e)).length, waitingForDrafts: owEv.filter((e) => waiting.has(e)).length, notAccounted: lost.length };\n  for (const h of creditsHeld) review.push({ CustomerID: h.CustomerID, code: 'SERVICE_CREDIT_FOR_REVIEW', detail: `${h.events} service credit event(s) (${h.detail}) are not written - the reviewer decides credits case by case` });\n  stats.noAllowanceOrRate = Object.values(stats.noAllowanceOrRate.reduce((a, x) => { const k = `${x.CustomerID}|${x.waste}`; a[k] = a[k] || { ...x, events: 0 }; a[k].events++; return a; }, {}));\n  return { updates, review, alreadyApplied: already, events: events.map((e) => (e.type === 'OVERWEIGHT' ? { type: e.type, CustomerID: e.CustomerID, date: e.date, kg: Math.round(e.kg * 100) / 100, rate: e.rate, bins: e.bins } : { type: e.type, CustomerID: e.CustomerID, date: e.date, missed: e.missed, price: e.price })), stats, counts: { events: events.length, overweightEvents: [...ow.values()].length, creditEvents: [...cr.values()].length, updates: updates.length, review: review.length, alreadyApplied: already.length, creditsHeld: creditsHeld.length } };\n}\n// ---- supplier check: what the supplier serviced and charged, compared with the contract.\n// Pure function with the same matching rules as reconcile(), so both agree on each booking.\n// Booking revenue in the supplier report already includes the supplier's fuel levy.\nfunction supplierCheck({ rows, customers, services, asOf, days = 14, levyPct = 5 }) {\n  const custById = new Map(customers.map((c) => [c.CustomerID, c]));\n  const svcBySup = new Map();\n  for (const s of services) {\n    if (!custById.has(s.CustomerID) || String(s.SupplierID || 'PRIMARY').toUpperCase() !== 'PRIMARY') continue;\n    const a = s.Attributes || {};\n    const rec = { CustomerID: s.CustomerID, ServiceID: s.ServiceID, sup: padSupplier(s.SupplierCustomerNumber), waste: String(a.WasteType || '').toUpperCase(), litres: binLitres(a.BinSize),\n      allowance: a.WeightAllowance === undefined || a.WeightAllowance === null || a.WeightAllowance === '' ? null : num(a.WeightAllowance),\n      supplierOwRate: a.SupplierOverweightRate === undefined || a.SupplierOverweightRate === null || a.SupplierOverweightRate === '' ? null : num(a.SupplierOverweightRate),\n      cost: typeof s.CostPerBin === 'number' ? Math.abs(s.CostPerBin) : null, bins: num(s.BinQuantity), days: String(s.ServiceDay || ''), supplierName: String(a.SupplierWasteName || '').trim().toLowerCase() };\n    if (!rec.sup) continue;\n    if (!svcBySup.has(rec.sup)) svcBySup.set(rec.sup, []);\n    svcBySup.get(rec.sup).push(rec);\n  }\n  const from = shiftDays(asOf, -days);\n  const lv = 1 + levyPct / 100;\n  const DOW = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];\n  const res = { asOf, from, days, bookingsChecked: 0, overcharge: new Map(), overServiced: [], binMismatch: new Map(), offSchedule: [], unmatched: 0, skippedNoCost: 0 };\n  const perSvcDate = new Map(), unitsBySvc = new Map();\n  for (const r of rows) {\n    const date = parseReportDate(r['Date']); if (!date || date < from || date > asOf) continue;\n    if (!['I', 'C', 'F'].includes(String(r['Status-Booking']).trim())) continue;\n    const code = String(r['Serv. Code'] || '').trim().toUpperCase();\n    if (code !== 'RL' && code !== 'FL') continue;\n    const cands = svcBySup.get(padSupplier(r['Customer Number']));\n    if (!cands) { res.unmatched++; continue; }\n    const { waste, c } = bookingServices(cands, r['Waste Type Description'], r['Cont. Type']);\n    if (c.length !== 1) { res.unmatched++; continue; }\n    const svc = c[0]; const cust = custById.get(svc.CustomerID);\n    if (nameSim(r['Name'], cust.SiteName) < 0.5) { res.unmatched++; continue; }\n    const served = num(r['Qty. Serviced']), sched = num(r['Qty Sch.']), weight = num(r['Weight']), charged = num(r['Booking Revenue']);\n    res.bookingsChecked++;\n    const site = cust.SiteName;\n    // 1. more bins serviced than were scheduled\n    if (served > sched) res.overServiced.push({ CustomerID: svc.CustomerID, site, date, waste, sched, served });\n    // 2. weekday the contract does not list (information only)\n    const dow = DOW[new Date(date + 'T00:00:00Z').getUTCDay()];\n    if (svc.days && /[A-Za-z]{2}/.test(svc.days) && !/on\\s*call/i.test(svc.days) && !svc.days.split(/[\\/,]/).map((x) => x.trim().slice(0, 2)).includes(dow)) res.offSchedule.push({ CustomerID: svc.CustomerID, site, date, waste, dow, contract: svc.days });\n    // 3. the rate charged per bin (levy removed). Single bookings are noisy, so only a rate that repeats\n    // on most bookings of a service counts.\n    const k = `${svc.ServiceID}|${date}`; const pd = perSvcDate.get(k) || { svc, site, date, waste, sched: 0 }; pd.sched += sched; perSvcDate.set(k, pd);\n    if (served > 0 && charged > 0) {\n      if (svc.cost === null || svc.cost <= 0) { res.skippedNoCost++; continue; }\n      const unit = Math.round((charged / served / lv) * 100) / 100;\n      const g = unitsBySvc.get(svc.ServiceID) || { svc, site, waste, units: [] }; g.units.push({ date, unit, served }); unitsBySvc.set(svc.ServiceID, g);\n    }\n  }\n  for (const g of unitsBySvc.values()) {\n    const cnt = new Map(); for (const u of g.units) cnt.set(u.unit, (cnt.get(u.unit) || 0) + 1);\n    const [modeUnit, modeCount] = [...cnt.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];\n    if (modeCount < 3 || modeCount / g.units.length < 0.5 || modeUnit <= g.svc.cost + 0.05) continue;\n    const hits = g.units.filter((u) => u.unit === modeUnit);\n    res.overcharge.set(g.svc.ServiceID, { CustomerID: g.svc.CustomerID, site: g.site, waste: g.waste, litres: g.svc.litres, unitCharged: modeUnit, unitContract: g.svc.cost, bookings: hits.length,\n      over: hits.reduce((s, u) => s + (modeUnit - g.svc.cost) * u.served * lv, 0), dates: hits.map((u) => u.date) });\n  }\n  // 4. bins scheduled by the supplier vs bins billed in the master data\n  for (const pd of perSvcDate.values()) {\n    if (pd.sched > 0 && pd.svc.bins > 0 && pd.sched !== pd.svc.bins) {\n      const key = `${pd.svc.ServiceID}|${pd.sched}`;\n      const e = res.binMismatch.get(key) || { CustomerID: pd.svc.CustomerID, site: pd.site, waste: pd.waste, masterBins: pd.svc.bins, supplierBins: pd.sched, dates: [] };\n      e.dates.push(pd.date); res.binMismatch.set(key, e);\n    }\n  }\n  const round2u = (n) => Math.round(n * 100) / 100;\n  const overcharge = [...res.overcharge.values()].map((e) => ({ ...e, over: round2u(e.over) })).sort((a, b) => b.over - a.over);\n  return { asOf, from, days, bookingsChecked: res.bookingsChecked, unmatched: res.unmatched, skippedNoCost: res.skippedNoCost,\n    overcharge, overchargeTotal: round2u(overcharge.reduce((s, e) => s + e.over, 0)),\n    overServiced: res.overServiced, binMismatch: [...res.binMismatch.values()].filter((e) => e.dates.length >= 2), offSchedule: res.offSchedule };\n}\n\n// Build the overweight and credit lines for this window, pick the draft invoice for each,\n// then run the supplier check.\nconst run = $('Normalize Recon Params').first().json;\nlet csvText = run.csvText;\nif (!csvText) { try { csvText = $('Read Report Text').first().json.csvText; } catch (e) { csvText = ''; } }\nif (!csvText) throw new Error('No report text available');\nlet customers = $('Supabase - Get Active Customers').all().map((i) => i.json).filter((r) => r && r.CustomerID);\nlet services = $('Supabase - Get Active Services').all().map((i) => i.json).filter((r) => r && r.ServiceID);\nconst nameUniverse = customers;\nif (run.OnlyCustomerIDs.length) { customers = customers.filter((c) => run.OnlyCustomerIDs.includes(c.CustomerID)); services = services.filter((s) => run.OnlyCustomerIDs.includes(s.CustomerID)); }\nconst invoices = $('Xero - Get Invoices For Ledger').all().flatMap((i) => (i.json && i.json.Invoices) || []);\n// The Xero read stops after 40 pages of 100. A full 40th page means the list is cut off, so nothing is reconciled.\nconst xeroPages = $('Xero - Get Invoices For Ledger').all().map((i) => i.json || {});\nconst xeroLastPage = xeroPages.length ? xeroPages[xeroPages.length - 1] : {};\nif (xeroPages.length >= 40 && Array.isArray(xeroLastPage.Invoices) && xeroLastPage.Invoices.length >= 100) return [{ json: { run: { ...run, csvText: undefined }, updates: [], review: [{ CustomerID: '(all)', code: 'XERO_LIST_CUT_OFF', detail: 'the Xero invoice list reached the 40-page limit (cut off): nothing was reconciled - raise the page limit in Xero - Get Invoices For Ledger' }], alreadyApplied: [], events: [], stats: { reportRows: 0, inScope: 0 }, counts: {}, supplier: null, invoiceCount: invoices.length } }];\nconst rows = parseCsv(csvText);\nlet ledgerRows = []; try { ledgerRows = $('Supabase - Get Invoice Ledger').all().map((i) => i.json).filter((r) => r && r.XeroInvoiceNumber); } catch (e) { /* ledger node missing: fall back to the invoice date rule */ }\nconst out = reconcile({ rows, customers, nameUniverse, services, invoices, rangeStart: run.rangeStart, rangeEnd: run.rangeEnd, asOf: run.AsOfDate, lookbackDays: 3, ledgerRows, runEvent: `P3-${run.RunType}-${run.rangeStart}`, style: 'strict', applyCredits: false, guardTouched: true, carryOver: false, requireHistory: false });\nconst supplier = supplierCheck({ rows, customers, services, asOf: run.AsOfDate, days: 14 });\nreturn [{ json: { run: { ...run, csvText: undefined }, ...out, supplier, invoiceCount: invoices.length } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        300
+      ],
+      "id": "39a1f7a8-0233-5cfa-b641-30822e1fcdf4",
+      "name": "Compute Reconciliation"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.run.DryRun }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2840,
+        300
+      ],
+      "id": "1bead4f0-9477-5459-9d42-985718283444",
+      "name": "Is Dry Run?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.updates.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3100,
+        380
+      ],
+      "id": "72ad0c01-7570-5ba5-beb8-762327b37534",
+      "name": "Any Updates?"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "const c = $('Compute Reconciliation').first().json;\nconst SIZE = 25; const out = [];\nfor (let i = 0; i < c.updates.length; i += SIZE) {\n  const slice = c.updates.slice(i, i + SIZE);\n  out.push({ json: { batch: out.length, customerIds: slice.map((u) => u.CustomerID), Invoices: slice.map((u) => ({ Type: 'ACCREC', ...u.body })) } });\n}\nreturn out;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        380
+      ],
+      "id": "d279f608-57a7-521f-8119-b87585a50729",
+      "name": "Batch Updates"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.xero.com/api.xro/2.0/Invoices?SummarizeErrors=false",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_XERO_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { Invoices: $json.Invoices } }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2500
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3620,
+        380
+      ],
+      "id": "1f57a0a2-0d8d-5097-bf10-bd821629d860",
+      "name": "Xero - Update Draft Invoices (Batch)",
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "No retryOnFail on purpose. Re-running is safe: lines already on an invoice are never added twice."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "const c = $('Compute Reconciliation').first().json;\nconst batches = $('Batch Updates').all().map((i) => i.json);\nconst resp = $input.all().map((i) => i.json);\nconst byCust = new Map(c.updates.map((u) => [u.CustomerID, u]));\nconst done = [], failed = [];\nconst NO_ANSWER = ' - Xero gave no usable answer for this batch: check in the draft whether the lines were saved (a later run does not repeat lines that are already there)';\nconst norm = (s) => String(s ?? '').replace(/\\r\\n/g, '\\n').trim();\nconst num = (x) => Number(x);\nbatches.forEach((b, bi) => {\n  const r = resp[bi] || {};\n  const list = Array.isArray(r.Invoices) ? r.Invoices : null;\n  if (!list || list.length !== b.customerIds.length) {\n    const err = (r.error && (r.error.message || JSON.stringify(r.error))) || r.message || `Xero returned ${list ? list.length : 'no'} invoices for a batch of ${b.customerIds.length}`;\n    for (const cid of b.customerIds) failed.push({ CustomerID: cid, InvoiceNumber: byCust.get(cid).InvoiceNumber, error: String(err).slice(0, 240) + NO_ANSWER });\n    return;\n  }\n  // each answer belongs to the update with the same InvoiceID; only an answer without a usable id is matched by position\n  const sentById = new Map(b.customerIds.map((cid) => [byCust.get(cid).InvoiceID, byCust.get(cid)]));\n  const seen = new Set();\n  list.forEach((inv, k) => {\n    const byPos = byCust.get(b.customerIds[k]);\n    const u = (inv && inv.InvoiceID && sentById.get(inv.InvoiceID)) || byPos;\n    if (seen.has(u.CustomerID)) { failed.push({ CustomerID: u.CustomerID, InvoiceNumber: u.InvoiceNumber, error: 'Xero answered twice for this invoice - check it in Xero' }); return; }\n    seen.add(u.CustomerID);\n    const status = String(inv.StatusAttributeString || '').toUpperCase();\n    const verrs = (inv.ValidationErrors || []).map((v) => v.Message).filter(Boolean);\n    // Xero answers OK, or WARNING when it saved the invoice but adjusted something; anything else was not saved\n    const ok = (status === 'OK' || status === 'WARNING') && !inv.HasErrors && verrs.length === 0;\n    if (!ok) { failed.push({ CustomerID: u.CustomerID, InvoiceNumber: u.InvoiceNumber, error: (verrs.join('; ') || 'Xero rejected the update').slice(0, 300) }); return; }\n    // never swallow what Xero adjusted: report its warnings and compare what came back with what was sent\n    const warnings = (inv.Warnings || []).map((w) => w.Message).filter(Boolean);\n    if (inv.InvoiceID && byPos && byPos.CustomerID !== u.CustomerID) warnings.push('Xero answered in a different order than sent - matched by InvoiceID');\n    const back = Array.isArray(inv.LineItems) ? inv.LineItems : [];\n    const sent = u.body.LineItems;\n    if (back.length !== sent.length) warnings.push(`Xero returned ${back.length} lines but ${sent.length} were sent - check the invoice`);\n    else {\n      const diff = [];\n      sent.forEach((a, i) => { const x = back[i]; if (String(a.ItemCode ?? '') !== String(x.ItemCode ?? '') || norm(a.Description) !== norm(x.Description) || Math.abs(num(a.Quantity) - num(x.Quantity)) > 1e-6 || Math.abs(num(a.UnitAmount) - num(x.UnitAmount)) > 1e-6) diff.push(i + 1); });\n      if (diff.length) warnings.push(`line(s) ${diff.slice(0, 8).join(', ')} came back different from what was sent (order, text, quantity or price) - check the invoice`);\n    }\n    for (const l of u.lines) {\n      const hit = back.find((x) => String(x.ItemCode || '') === l.ItemCode && norm(x.Description) === norm(l.Description));\n      if (!hit) warnings.push(`line \"${String(l.Description).replace(/\\n/g, ' / ')}\" was not found on the invoice Xero returned`);\n      else if (!hit.AccountCode) warnings.push(`line \"${String(l.Description).replace(/\\n/g, ' / ')}\" has no account code (item ${l.ItemCode} has no default sales account in Xero) - set one before approving this draft`);\n    }\n    if (u.before && Number.isFinite(num(u.before.SubTotal)) && inv.SubTotal !== undefined && inv.SubTotal !== null) {\n      const tol = 0.01 + 0.005 * u.lines.length;      // Xero rounds every line to the cent\n      const added = num(u.addedAmount) + num(u.levyAdded || 0);      // the raised fuel levy line is part of what was added\n      const expSub = num(u.before.SubTotal) + added;\n      if (Math.abs(num(inv.SubTotal) - expSub) > tol) warnings.push(`sub total is ${inv.SubTotal} but should be about ${expSub.toFixed(2)} (${u.before.SubTotal} before + ${u.addedAmount} new lines${num(u.levyAdded || 0) ? ` + ${u.levyAdded} fuel levy` : ''}) - check the invoice`);\n      if (Number.isFinite(num(u.before.Total)) && inv.Total !== undefined && inv.Total !== null) {\n        const expTot = num(u.before.Total) + added * 1.1;\n        if (Math.abs(num(inv.Total) - expTot) > tol * 1.1 + 0.01) warnings.push(`total is ${inv.Total} but should be about ${expTot.toFixed(2)} (${u.before.Total} before + new lines with GST) - check the invoice`);\n      }\n    }\n    done.push({ CustomerID: u.CustomerID, InvoiceNumber: u.InvoiceNumber, ContactName: u.ContactName, firstOverweight: !!u.firstOverweight, addedOverweight: u.addedOverweight, addedCredits: u.addedCredits, addedAmount: u.addedAmount, levyAdded: num(u.levyAdded || 0), reference: inv.Reference, total: inv.Total, subTotal: inv.SubTotal, before: u.before || null, warnings, lines: u.lines.map((l) => ({ d: l.Description, q: l.Quantity, u: l.UnitAmount })) });\n  });\n});\nreturn [{ json: { done, failed } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3880,
+        380
+      ],
+      "id": "f66e8f6c-3027-5d0d-a126-72c5120dad1a",
+      "name": "Parse Update Results"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- e-mail layout helpers: label and value tables, one money format, Australian dates ----\nconst au = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };\nconst money = (n) => { const v = Number(n || 0); return (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };\nconst esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst noun = (n, one, many) => `${n} ${n === 1 ? one : many}`;\nconst INK = '#1a1a1a', MUTE = '#6b7280', LINE = '#eceef1', GOOD = '#2e7d5b', WARN = '#b26a00', BAD = '#c62828';\nconst toneColor = (t) => (t === 'bad' ? BAD : t === 'warn' ? WARN : t === 'ok' ? GOOD : INK);\nconst sectionHtml = (title) => `<p style=\"margin:26px 0 6px;color:#1b2a41;font-size:13px;font-weight:700;letter-spacing:0.3px;text-transform:uppercase;border-bottom:2px solid #3ea08f;padding-bottom:6px;\">${esc(title)}</p>`;\n// rows: [{ l: label, v: value, n: optional small line under the row, tone: 'ok' | 'warn' | 'bad', big: true }]\nconst kvHtml = (rows) => `<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">${rows.map((r) => {\n  const edge = r.n ? '' : `border-bottom:1px solid ${LINE};`;\n  return `<tr><td style=\"padding:9px 12px 9px 0;${edge}color:${MUTE};font-size:13px;vertical-align:top;\">${esc(r.l)}</td><td align=\"right\" style=\"padding:9px 0;${edge}color:${toneColor(r.tone)};font-size:${r.big ? 20 : 14}px;font-weight:${r.big ? 700 : 600};vertical-align:top;white-space:${String(r.v).length > 40 ? 'normal' : 'nowrap'};\">${esc(r.v)}</td></tr>${r.n ? `<tr><td colspan=\"2\" style=\"padding:0 0 9px;border-bottom:1px solid ${LINE};color:${MUTE};font-size:12px;line-height:1.45;\">${esc(r.n)}</td></tr>` : ''}`;\n}).join('')}</table>`;\nconst kvText = (rows) => rows.map((r) => `${String(r.l).length >= 38 ? String(r.l) + '  ' : String(r.l).padEnd(38)}${r.v}${r.n ? `\\n  ${r.n}` : ''}`).join('\\n');\n// a grid with a header row: cols = [{ h: heading, align: 'left' | 'right', w: optional width in px }], rows = arrays of cells; a cell is a string or { t: text, tone, bold }\nconst gridHtml = (cols, rows) => `<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>${cols.map((c) => `<td${c.w ? ` width=\"${c.w}\"` : ''} align=\"${c.align || 'left'}\" style=\"padding:7px ${c.align === 'right' ? '0 7px 10px' : '10px 7px 0'};border-bottom:1px solid #d9dde3;color:${MUTE};font-size:11px;font-weight:600;letter-spacing:0.3px;text-transform:uppercase;\">${esc(c.h)}</td>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((cell, i) => { const o = typeof cell === 'object' && cell !== null ? cell : { t: cell }; const c = cols[i]; return `<td align=\"${c.align || 'left'}\" style=\"padding:8px ${c.align === 'right' ? '0 8px 10px' : '10px 8px 0'};border-bottom:1px solid ${LINE};color:${toneColor(o.tone)};font-size:13px;${o.bold ? 'font-weight:600;' : ''}vertical-align:top;\">${esc(o.t)}</td>`; }).join('')}</tr>`).join('')}</table>`;\nconst gridText = (cols, rows) => [cols.map((c) => c.h).join('  |  '), ...rows.map((r) => r.map((cell) => (typeof cell === 'object' && cell !== null ? cell.t : cell)).join('  |  '))].join('\\n');\nconst mutedHtml = (t) => `<p style=\"margin:10px 0 0;color:${MUTE};font-size:12px;line-height:1.5;\">${esc(t)}</p>`;\nconst shell = (width, accent, titleBar, body, footerHtml) => `<!DOCTYPE html>\n<html><body style=\"margin:0;padding:0;background-color:#f4f5f7;font-family:'Segoe UI',Roboto,Arial,sans-serif;\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#f4f5f7;padding:32px 0;\">\n<tr><td align=\"center\">\n<table role=\"presentation\" width=\"${width}\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,0.08);\">\n<tr><td style=\"background-color:#1b2a41;padding:26px 40px;\">\n<span style=\"color:#ffffff;font-size:19px;font-weight:600;letter-spacing:0.2px;\">Demo Waste Services</span>\n</td></tr>\n<tr><td style=\"background-color:${accent};padding:10px 40px;\">\n<span style=\"color:#ffffff;font-size:13px;font-weight:600;letter-spacing:0.5px;text-transform:uppercase;\">${esc(titleBar)}</span>\n</td></tr>\n<tr><td style=\"padding:6px 40px 26px;\">\n${body}\n</td></tr>\n<tr><td style=\"background-color:#f8f9fa;padding:20px 40px;border-top:1px solid #eee;\">\n<p style=\"margin:0;color:#9ca3af;font-size:12px;line-height:1.5;\">${footerHtml}</p>\n</td></tr>\n</table>\n</td></tr>\n</table>\n</body></html>`;\n// One place for everything that happened: drives the summary e-mail, the audit row and any exception.\nconst safeFirst = (n) => { try { const f = $(n).first(); return f ? f.json : null; } catch (e) { return null; } };\nconst safeAll = (n) => { try { return $(n).all().map((i) => i.json); } catch (e) { return []; } };\nconst c = safeFirst('Compute Reconciliation') || { updates: [], review: [], alreadyApplied: [], stats: {}, counts: {}, run: safeFirst('Normalize Recon Params') || {} };\nconst run = c.run || {};\nconst px = safeFirst('Parse Update Results') || { done: [], failed: [] };\nconst dry = run.DryRun !== false;\nconst applied = dry ? [] : px.done;\nconst failed = dry ? [] : px.failed;\nconst st = c.stats || {};\nconst unknownSup = Object.entries(st.unknownSupplier || {}).map(([k, v]) => ({ code: 'SUPPLIER_SITE_NOT_IN_MASTER', detail: `${k} (${v} bookings) - the supplier serviced this site but the master data has no active service for it: check that it is invoiced` }));\nconst noSvc = Object.entries((st.noService || []).reduce((a, x) => { const k = `${x.sup} ${String(x.name).replace(/^demo\\s*waste(\\s*services)?\\s*-?\\s*/i, '')} - ${x.waste}`; a[k] = (a[k] || 0) + 1; return a; }, {})).map(([k, v]) => ({ code: 'SERVICE_NOT_IN_MASTER', detail: `${k} (${v} bookings) - the supplier serviced a waste stream the master has no row for: possible unbilled service` }));\nconst nameMis = Object.entries(st.nameMismatch || {}).map(([k, v]) => ({ code: 'NAME_MISMATCH', detail: `${k} (${v} bookings) - skipped, please check the supplier number` }));\nconst noAllow = (st.noAllowanceOrRate || []).map((x) => ({ code: 'NO_ALLOWANCE_OR_RATE', detail: `${x.CustomerID} ${x.waste}: ${x.events} weighed booking(s) but the master has no usable weight allowance / overweight rate (empty, zero or not a number) for this service - not charged` }));\nconst noBins = (st.weightWithoutBins || []).map((x) => ({ code: 'WEIGHT_WITHOUT_BINS', detail: `${x.CustomerID} ${x.date} ${x.waste}: the supplier recorded ${x.weight} kg but no bin serviced - not charged, please check with the supplier` }));\nconst amb = Object.entries((st.ambiguous || []).reduce((a, x) => { const k = `${x.sup} ${String(x.name).replace(/^demo\\s*waste(\\s*services)?\\s*-?\\s*/i, '')} - ${x.waste}${x.cont ? ' ' + x.cont : ''}`; a[k] = (a[k] || 0) + 1; return a; }, {})).map(([k, v]) => ({ code: 'SERVICE_AMBIGUOUS', detail: `${k} (${v} bookings) - the master has several services for this supplier number with different allowance / rate / price, so no overweight and no credit was worked out: please check the master data` }));\nconst ATTN = new Set(['EVENT_NOT_ACCOUNTED', 'REPORT_COLUMNS_MISSING', 'REPORT_DATES_UNREADABLE']);\nconst xeroWarn = dry ? [] : px.done.flatMap((d) => (d.warnings || []).map((w) => ({ code: 'XERO_WARNING', detail: `${d.CustomerID} ${d.InvoiceNumber}: ${w}` })));\nconst review = [...xeroWarn, ...(c.review || []).map((r) => ({ code: r.code, detail: `${r.CustomerID}: ${r.detail}` })), ...nameMis, ...noAllow, ...noBins, ...noSvc, ...unknownSup, ...amb].sort((a, b) => (ATTN.has(b.code) ? 1 : 0) - (ATTN.has(a.code) ? 1 : 0));\nconst totalOw = (dry ? c.updates : px.done.map((d) => ({ lines: d.lines }))).reduce((s, u) => s + (u.lines || []).filter((l) => (l.ItemCode || '') === '4730' || /overweight/i.test(l.Description || l.d || '')).reduce((a, l) => a + Number(l.Quantity ?? l.q) * Number(l.UnitAmount ?? l.u), 0), 0);\nconst totalCr = (dry ? c.updates : px.done.map((d) => ({ lines: d.lines }))).reduce((s, u) => s + (u.lines || []).filter((l) => (l.ItemCode || '') === '5001' || /service credit/i.test(l.Description || l.d || '')).reduce((a, l) => a + Number(l.Quantity ?? l.q) * Number(l.UnitAmount ?? l.u), 0), 0);\n// the fuel levy raised with the overweight is shown as its own amount\nconst totalLevy = Math.round((dry ? c.updates : px.done).reduce((s, u) => s + Number(u.levyAdded || 0), 0) * 100) / 100;\nconst notAcc = (c.review || []).filter((r) => r.code === 'EVENT_NOT_ACCOUNTED');\nconst badReport = (c.review || []).filter((r) => r.code === 'REPORT_COLUMNS_MISSING');\nconst badDates = (c.review || []).filter((r) => r.code === 'REPORT_DATES_UNREADABLE');\nconst cutOff = (c.review || []).filter((r) => r.code === 'XERO_LIST_CUT_OFF');   // a cut-off Xero list must reach the owner\nconst problemCount = failed.length + notAcc.length + badReport.length + badDates.length + cutOff.length;\nconst MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst longDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };\nconst dmy = (iso) => au(iso);\nconst wlabel = run.RunType === 'W1' ? 'Invoice 1' : 'Invoice 2';\nconst period = `${longDate(run.rangeStart)} to ${longDate(run.rangeEnd)}`;\nconst CODE_WORDS = { DRAFT_SHARED: 'Draft claimed by two customers, nothing written', REPORT_COLUMNS_MISSING: 'ATTENTION: supplier report format changed, no overweight worked out', REPORT_DATES_UNREADABLE: 'ATTENTION: dates in the supplier report could not be read', SERVICE_AMBIGUOUS: 'Several services match, nothing worked out, check the master data', EVENT_NOT_ACCOUNTED: 'ATTENTION: overweight neither written nor listed, check by hand', WEIGHT_WITHOUT_BINS: 'Weight without a bin serviced, not charged', DRAFT_LINES_UNKNOWN: 'Draft lines not readable, nothing written', DRAFT_TAX_MODE: 'Draft is not ex-GST, nothing written', DRAFT_CUSTOMER_MISMATCH: 'Draft does not match the customer, nothing written', DRAFT_BODY_MISMATCH: 'Update could not be built, nothing written', RUN_NOT_IN_LEDGER: 'Draft invoices of this period are not created yet', CUSTOMER_ERROR: 'Customer could not be processed, nothing written', DRAFT_ALREADY_SAVED: 'Draft already saved, left for you', DRAFT_STATE_UNKNOWN: 'Draft state unknown, left for you', SERVICE_CREDIT_FOR_REVIEW: 'Service credits: please decide', OVERWEIGHT_PREVIOUS_WINDOW: 'Overweight of the previous period, please decide', OVERWEIGHT_NO_HISTORY: 'Overweight never billed to this customer, please decide', OVERWEIGHT_LINE_INVALID: 'Overweight line invalid, not written', NO_DRAFT_INVOICE: 'No draft invoice yet, picked up on a later run', INVOICE_NOT_DRAFT: 'Invoice already approved, events left for you', SEVERAL_DRAFT_INVOICES: 'More than one draft, please check', NO_ALLOWANCE_OR_RATE: 'No weight allowance or rate set', NAME_MISMATCH: 'Name does not match', SERVICE_NOT_IN_MASTER: 'Service not in the master data', SUPPLIER_SITE_NOT_IN_MASTER: 'No active service for this site', OVERWEIGHT_NEEDS_OK: 'Overweight on a Dry Mixed bin, please confirm', XERO_WARNING: 'Xero warning', OWNER_UNCERTAIN: 'Several sites share this name, not written, please decide', OVERWEIGHT_CHANGED: 'Weight on the invoice differs from the supplier, please decide', OVERWEIGHT_NOT_IN_REPORT: 'Weight on the draft is no longer in the supplier report, please decide', SUPPLIER_DUPLICATE_ROW: 'Same overweight booking twice, counted once, please check with the supplier', XERO_LIST_CUT_OFF: 'ATTENTION: Xero invoice list cut off, nothing reconciled', FUEL_LEVY_NOT_ADJUSTED: 'Fuel levy not adjusted for the new line' };\n// the texts written by the calculation step are made readable here only (the stored review list is unchanged)\nconst readable = (s) => String(s ?? '')\n  .replace(/the reviewer decides credits case by case/g, 'please decide each one')\n  .replace(/the reviewer decides/g, 'please decide')\n  .replace(/the reviewer checks it with the supplier/g, 'please check it with the supplier')\n  .replace(/\\(someone is working on it, or an earlier automatic update\\)/g, '(somebody is working on it, or an earlier automatic update changed it)')\n  .replace(/\\bfor review\\b/g, 'for you')\n  .replace(/\\bthe reviewer\\b/g, 'you')\n  .replace(/(\\d{4})-(\\d{2})-(\\d{2})/g, '$3/$2/$1');\nconst noDraftCount = (c.review || []).filter((r) => r.code === 'NO_DRAFT_INVOICE').length;\nconst nLines = (dry ? c.updates : px.done).reduce((n, u) => n + (u.lines || []).length, 0);\nconst startDay = run.RunType === 'W1' ? 13 : 27;\nconst waitPlain = run.AutoApplyRequested === true && run.AutoApply !== true ? (run.ApplyPaused === true ? ` The automatic update is paused until ${longDate(run.ApplyPausedUntil)}.` : ` The automatic update starts on the ${startDay}th, the day after the invoice run.`) : '';\nconst creditN = (c.counts && c.counts.creditsHeld) || 0;\nconst levyWords = totalLevy ? ` plus ${money(totalLevy)} fuel levy` : '';\nconst headline = dry\n  ? `Preview only, nothing was changed${c.updates.length ? `: ${noun(c.updates.length, 'draft invoice', 'draft invoices')} would get ${noun(nLines, 'overweight line', 'overweight lines')} (${money(totalOw)}${levyWords})` : ''}.${waitPlain}`\n  : (px.done.length === 0 && failed.length === 0\n    ? (badReport.length || badDates.length ? 'Nothing was changed: the supplier report could not be read completely, so check the overweight by hand.' : 'No draft invoice needed a change.')\n    : `${noun(px.done.length, 'draft invoice', 'draft invoices')} updated with ${noun(nLines, 'overweight line', 'overweight lines')} (${money(totalOw)}${levyWords})${failed.length ? `, ${failed.length} failed` : ''}.`);\nconst anyLines = (dry ? c.updates : px.done).length > 0;\nconst kgNote = 'Check each overweight line: kg = supplier weight less the contracted allowance. Bins the supplier does not weigh get no line. Edit the existing line, do not add a second one for the same date.';\nconst ctl = st.control || null;\n// 'written' is counted before the Xero call: after a rejected update those lines are shown as not written\nconst failedLines = dry ? 0 : failed.reduce((n, f) => n + ((((c.updates || []).find((u) => u.CustomerID === f.CustomerID)) || {}).lines || []).length, 0);\nconst firstOw = (dry ? c.updates : px.done).filter((u) => u.firstOverweight).map((u) => `${u.CustomerID} ${u.InvoiceNumber}`);\nconst dayNote = st.reportDayRows ? `Bookings of ${dmy(run.AsOfDate)} (${st.reportDayRows} rows) are not final until tomorrow and were not looked at.` : '';\nconst title = `Overweight and service credits, ${au(run.rangeStart)} to ${au(run.rangeEnd)}`;\nconst supplier = c.supplier || null;\nconst supplierOver = supplier ? supplier.overcharge : [], supplierServed = supplier ? supplier.overServiced : [], supplierBins = supplier ? supplier.binMismatch : [];\nconst supplierIssues = supplierOver.length + supplierServed.length + supplierBins.length;\nconst supplierLine = supplier ? `Supplier check (${au(supplier.from)} to ${au(supplier.asOf)}): ${supplier.bookingsChecked} bookings checked, ${noun(supplierOver.length, 'rate issue', 'rate issues')} worth ${money(supplier.overchargeTotal)}, ${supplierServed.length} over-serviced, ${noun(supplierBins.length, 'bin-count difference', 'bin-count differences')}` : '';\nconst daily = run.Daily === true;\n\n// ---------------------------------------------------------------- display\nconst names = new Map(safeAll('Supabase - Get Active Customers').filter((x) => x && x.CustomerID).map((x) => [x.CustomerID, x.SiteName || '']));\nconst who = (id) => (id && id !== '(all)' ? `${id} ${names.get(id) || ''}`.trim() : '');\nconst lineText = (l) => String(l.Description || l.d || '').replace(/\\s*\\n\\s*/g, ' / ');\nconst lineCols = [{ h: 'Customer' }, { h: 'Invoice', w: 90 }, { h: 'Line' }, { h: 'Amount', align: 'right', w: 80 }];\nconst lineRows = (dry ? c.updates : px.done).flatMap((u) => [...(u.lines || []).map((l) => [who(u.CustomerID), u.InvoiceNumber || '', readable(lineText(l)), money(Number(l.Quantity ?? l.q) * Number(l.UnitAmount ?? l.u))]),\n  ...(Number(u.levyAdded) ? [[who(u.CustomerID), u.InvoiceNumber || '', 'Fuel levy line raised for the new lines', money(u.levyAdded)]] : [])]);\nconst waiting = [];\nconst plural = (n, w) => noun(Number(n), w, w + 's');\nconst siteOf = (sup, name) => `${String(name || '').replace(/^demo\\s*waste(\\s*services)?\\s*-?\\s*/i, '').trim() || 'Demo Waste Services'} (${sup})`;\nconst group = (list, key) => [...(list || []).reduce((a, x) => a.set(key(x), [...(a.get(key(x)) || []), x]), new Map()).values()];\nconst row = (who2, label, detail, tone) => [who2, { t: label, bold: true, tone: tone || '' }, detail];\n// rows the calculation step raised about one customer or the whole report, ATTENTION rows first\nconst fromCalc = (c.review || []).map((r) => {\n  const id = r.CustomerID, code = r.code, d = String(r.detail || '');\n  if (code === 'RUN_NOT_IN_LEDGER') {\n    const list = (d.split('written on the apply day: ')[1] || '').split(', ').map((x) => x.match(/^(ID\\d{3}) (\\d{4}-\\d{2}-\\d{2}) ([\\d.]+) kg/)).filter(Boolean);\n    for (const x of list) waiting.push({ id: x[1], date: x[2], kg: x[3] });\n    return row('', CODE_WORDS[code], list.length ? `${plural(list.length, 'overweight event')} wait for the drafts (listed below) and are written on the apply day.` : readable(d));\n  }\n  const w = d.match(/^(\\d{4}-\\d{2}-\\d{2}): ([\\d.]+) kg of overweight is on the invoice but the supplier now reports ([\\d.]+) kg \\(difference ([+-]?[\\d.]+) kg\\)/);\n  if (code === 'OVERWEIGHT_CHANGED' && w) return row(who(id), 'Weight differs from the supplier', `${au(w[1])}: invoice ${w[2]} kg, supplier ${w[3]} kg (${w[4]} kg)`);\n  return row(who(id), CODE_WORDS[code] || code, readable(d), ATTN.has(code) ? 'bad' : '');\n}).sort((a, b) => (b[1].tone === 'bad' ? 1 : 0) - (a[1].tone === 'bad' ? 1 : 0));\nconst checkRows = [\n  ...(dry ? [] : px.done.flatMap((d) => (d.warnings || []).map((w) => row(who(d.CustomerID), 'Xero warning', `${d.InvoiceNumber}: ${readable(w)}`, 'warn')))),\n  ...fromCalc,\n  ...Object.entries(st.nameMismatch || {}).map(([k, v]) => row(k, 'Name does not match the supplier number', `${plural(v, 'booking')} skipped`)),\n  ...(st.noAllowanceOrRate || []).map((x) => row(who(x.CustomerID), 'No weight allowance or rate', `${x.waste}: ${plural(x.events, 'weighed booking')}, not charged`)),\n  ...(st.weightWithoutBins || []).map((x) => row(who(x.CustomerID), 'Weight but no bin serviced', `${au(x.date)} ${x.waste}: ${x.weight} kg, not charged, please check with the supplier`)),\n  ...group(st.noService, (x) => `${x.sup}|${x.waste}`).map((g) => row(siteOf(g[0].sup, g[0].name), 'Waste stream not in the master data', `${g[0].waste}: ${plural(g.length, 'booking')}, possibly not invoiced`)),\n  ...Object.entries(st.unknownSupplier || {}).map(([k, v]) => { const m = k.match(/^(\\S+) (.*)$/); return row(m ? siteOf(m[1], m[2]) : k, 'No active service for this site', `${plural(v, 'booking')}, check it is invoiced`); }),\n  ...group(st.ambiguous, (x) => `${x.sup}|${x.waste}|${x.cont}`).map((g) => row(siteOf(g[0].sup, g[0].name), 'Several services match', `${g[0].waste}${g[0].cont ? ' ' + g[0].cont : ''}: ${plural(g.length, 'booking')}, nothing worked out, check the master data`)),\n];\nconst waitingBy = [...waiting.reduce((a, x) => a.set(x.id, [...(a.get(x.id) || []), x]), new Map())].map(([id, list]) => [who(id), list.map((x) => `${au(x.date).slice(0, 5)} ${x.kg} kg`).join('  ·  ')]);\nconst checkCols = [{ h: 'Customer / site', w: 170 }, { h: 'What', w: 170 }, { h: 'Detail' }];\nconst periodRows = [\n  { l: dry ? 'Draft invoices that would be updated' : 'Draft invoices updated', v: String(dry ? c.updates.length : px.done.length) },\n  { l: dry ? 'Overweight to be added' : 'Overweight added', v: money(totalOw) },\n  ...(totalLevy ? [{ l: 'Fuel levy on the overweight', v: money(totalLevy) }] : []),\n  ...(totalCr ? [{ l: 'Service credits', v: money(totalCr) }] : []),\n  ...(creditN ? [{ l: 'Service credits to decide', v: noun(creditN, 'customer', 'customers'), tone: 'warn' }] : []),\n  { l: 'Supplier issues to raise', v: String(supplierIssues), tone: supplierIssues ? 'warn' : 'ok' },\n];\nconst ctlRows = ctl ? [\n  { l: 'Events in the supplier report', v: String(ctl.overweightEvents) },\n  { l: dry ? 'To be written' : 'Written', v: String(ctl.written - failedLines) },\n  { l: 'Already on an invoice', v: String(ctl.alreadyOnInvoice) },\n  ...(ctl.waitingForDrafts ? [{ l: 'Waiting for the draft invoices', v: String(ctl.waitingForDrafts) }] : []),\n  { l: 'For you to check', v: String(ctl.listedForReview), tone: ctl.listedForReview ? 'warn' : '' },\n  ...(failedLines ? [{ l: 'Not written, Xero rejected the update', v: String(failedLines), tone: 'bad' }] : []),\n  ...(ctl.notAccounted ? [{ l: 'Not accounted for, check by hand', v: String(ctl.notAccounted), tone: 'bad' }] : []),\n] : [];\nconst ctlNote = ctl && (badReport.length || badDates.length) ? 'Not reliable today: the report could not be read completely (see below).' : (ctl && !ctl.notAccounted && !failedLines ? 'Every event is in one of these rows.' : '');\nconst overCols = [{ h: 'Site' }, { h: 'Waste', w: 90 }, { h: 'Supplier / contract', w: 120 }, { h: 'Bookings', align: 'right', w: 60 }, { h: 'Over', align: 'right', w: 70 }];\nconst servedCols = [{ h: 'Site' }, { h: 'Waste', w: 70 }, { h: 'Date', w: 90 }, { h: 'Scheduled', align: 'right', w: 70 }, { h: 'Serviced', align: 'right', w: 70 }];\nconst binCols = [{ h: 'Site' }, { h: 'Waste', w: 70 }, { h: 'Master', align: 'right', w: 60 }, { h: 'Supplier', align: 'right', w: 60 }, { h: 'Days', align: 'right', w: 60 }];\nconst banner = cutOff.length ? 'Attention: Xero invoice list cut off, nothing reconciled'\n  : (notAcc.length || badReport.length || badDates.length) ? 'Attention: check the overweight by hand'\n  : daily ? (dry ? 'Daily supplier check: nothing was changed' : (px.done.length === 0 && failed.length === 0 ? 'Daily supplier check: no draft needed a change' : 'Daily supplier check: draft invoices updated'))\n  : (dry ? 'Preview: nothing was changed' : 'Draft invoices updated');\nconst accent = (cutOff.length || notAcc.length || badReport.length || badDates.length) ? '#c62828' : (failed.length ? '#e08e0b' : '#3ea08f');\nconst moreNote = checkRows.length > 60 ? mutedHtml(`and ${checkRows.length - 60} more rows (see the text version of this e-mail)`) : '';\nconst body = [\n  `<p style=\"margin:22px 0 4px;color:#1b2a41;font-size:16px;font-weight:700;\">${esc(title)}</p><p style=\"margin:0;color:#3d3d3d;font-size:14px;line-height:1.55;\">${esc(headline)}</p>`,\n  sectionHtml('This period'), kvHtml(periodRows),\n  ctl ? sectionHtml('Overweight events') + kvHtml(ctlRows) + (ctlNote ? mutedHtml(ctlNote) : '') : '',\n  lineRows.length ? sectionHtml(dry ? 'Lines that would be added' : 'Lines added') + gridHtml(lineCols, lineRows) + mutedHtml(kgNote) : '',\n  firstOw.length ? mutedHtml(`First overweight line for: ${firstOw.join(', ')}. Please check they are wanted.`) : '',\n  failed.length ? sectionHtml('Xero rejected the update') + gridHtml([{ h: 'Customer' }, { h: 'Invoice', w: 90 }, { h: 'Reason' }], failed.map((f) => [who(f.CustomerID), f.InvoiceNumber || '', f.error])) : '',\n  checkRows.length ? sectionHtml('Please check') + gridHtml(checkCols, checkRows.slice(0, 60)) + moreNote + mutedHtml('Nothing was changed for these rows.') : '',\n  waitingBy.length ? sectionHtml('Waiting for the draft invoices') + gridHtml([{ h: 'Customer', w: 220 }, { h: 'Overweight by service date' }], waitingBy) : '',\n  supplierOver.length ? sectionHtml('Raise with the supplier: charged above the contract rate') + gridHtml(overCols, supplierOver.slice(0, 40).map((e) => [`${e.CustomerID} ${e.site}`, `${e.waste} ${e.litres || ''}L`, `${money(e.unitCharged)} / ${money(e.unitContract)}`, String(e.bookings), money(e.over)])) : '',\n  supplierServed.length ? sectionHtml('Raise with the supplier: more bins serviced than scheduled') + gridHtml(servedCols, supplierServed.slice(0, 30).map((e) => [`${e.CustomerID} ${e.site}`, e.waste, readable(e.date), String(e.sched), String(e.served)])) : '',\n  supplierBins.length ? sectionHtml('Bin numbers differ from the master') + gridHtml(binCols, supplierBins.slice(0, 30).map((e) => [`${e.CustomerID} ${e.site}`, e.waste, String(e.masterBins), String(e.supplierBins), String(e.dates.length)])) + mutedHtml('Either the master data or the supplier schedule needs correcting.') : '',\n  mutedHtml(`Only drafts nobody has saved since the system created them are changed, once each. Lines already on an invoice are skipped. Service credits are never written. You review, correct and send the invoices in Xero.`),\n  supplierLine ? mutedHtml(supplierLine) : '',\n  c.alreadyApplied && c.alreadyApplied.length ? mutedHtml(`${noun(c.alreadyApplied.length, 'event', 'events')} already on an invoice and skipped.`) : '',\n].join('');\nconst html = shell(680, accent, banner, body, `Demo Waste Services Accounts &middot; Daily check of the supplier report: ${esc(noun(Number(st.reportRows || 0), 'row', 'rows'))} read, ${esc(st.inScope)} in this invoice period.${dayNote ? ' ' + esc(dayNote) : ''}`);\nconst text = [\n  title, headline,\n  '', 'THIS PERIOD', kvText(periodRows),\n  ...(ctl ? ['', 'OVERWEIGHT EVENTS', kvText(ctlRows), ctlNote] : []),\n  ...(lineRows.length ? ['', dry ? 'LINES THAT WOULD BE ADDED' : 'LINES ADDED', gridText(lineCols, lineRows), kgNote] : []),\n  ...(firstOw.length ? [`First overweight line for: ${firstOw.join(', ')}.`] : []),\n  ...(failed.length ? ['', 'XERO REJECTED', ...failed.map((f) => `${f.CustomerID} ${f.InvoiceNumber}: ${f.error}`)] : []),\n  ...(review.length ? ['', 'PLEASE CHECK', ...review.map((r) => `${CODE_WORDS[r.code] || r.code}: ${readable(r.detail)}`)] : []),\n  ...(supplier ? ['', supplierLine, ...supplierOver.map((e) => `Supplier rate ${e.CustomerID} ${e.site} ${e.waste}: ${money(e.unitCharged)} vs ${money(e.unitContract)} x${e.bookings} = ${money(e.over)}`), ...supplierServed.map((e) => `Supplier over-serviced ${e.CustomerID} ${e.site} ${readable(e.date)}: scheduled ${e.sched}, serviced ${e.served}`)] : []),\n  ...(dayNote ? ['', dayNote] : []),\n].filter((x) => x !== undefined && x !== null).join('\\n');\nreturn [{ json: {\n  ClientID: run.ClientID, RunType: run.RunType, rangeStart: run.rangeStart, rangeEnd: run.rangeEnd, AsOfDate: run.AsOfDate, DryRun: dry, OnlyCustomerIDs: run.OnlyCustomerIDs || [],\n  counts: { supplierRateIssues: supplierOver.length, supplierOverServiced: supplierServed.length, supplierBinDiffs: supplierBins.length, supplierOverchargeTotal: supplier ? supplier.overchargeTotal : 0, updatesPlanned: c.updates.length, overweightEvents: c.counts.overweightEvents || 0, overweightWritten: ctl ? ctl.written - failedLines : 0, overweightListed: ctl ? ctl.listedForReview : 0, notAccounted: notAcc.length, reportColumnsMissing: badReport.length, creditEvents: c.counts.creditEvents || 0, applied: px.done.length, failed: failed.length, alreadyApplied: (c.alreadyApplied || []).length, review: review.length, xeroWarnings: xeroWarn.length, overweightAmount: Math.round(totalOw * 100) / 100, fuelLevyAdded: totalLevy, creditAmount: Math.round(totalCr * 100) / 100 },\n  problemCount, problemSeverity: problemCount ? 'CRITICAL' : 'INFO', headline, EmailSubject: (cutOff.length ? 'XERO LIST CUT OFF, NOTHING RECONCILED: ' : '') + (badReport.length ? 'REPORT NOT READABLE (columns missing): ' : '') + (badDates.length ? 'REPORT DATES NOT READABLE: ' : '') + (notAcc.length ? `NOT ACCOUNTED (${notAcc.length} overweight event(s)): ` : '') + (daily ? (dry ? `Daily supplier check ${dmy(run.AsOfDate)}: preview, ${noun(c.updates.length, 'invoice', 'invoices')} would be updated, ${noun(supplierIssues, 'supplier issue', 'supplier issues')} to review` : (px.done.length === 0 && failed.length === 0 ? `Daily supplier check ${dmy(run.AsOfDate)}: no draft invoice changed, ${noun(supplierIssues, 'supplier issue', 'supplier issues')} to review` : `Daily supplier check ${dmy(run.AsOfDate)}: ${noun(px.done.length, 'draft invoice', 'draft invoices')} updated (overweight ${money(totalOw)}${levyWords})${failed.length ? `, ${failed.length} FAILED` : ''}, ${noun(supplierIssues, 'supplier issue', 'supplier issues')} to review`)) : `${dry ? '[PREVIEW] ' : ''}Overweight check ${dmy(run.rangeStart)} to ${dmy(run.rangeEnd)}: ${headline.slice(0, 120)}`), EmailHtml: html, EmailBody: text,\n  AuditMessage: `P3 reconcile ${run.RunType} ${run.rangeStart}..${run.rangeEnd}: ${headline}`,\n  problemMessage: `Overweight and credit check ${dmy(run.rangeStart)} to ${dmy(run.rangeEnd)}: ` + (cutOff.length ? cutOff.map((r) => r.detail).join('; ') + ' ' : '') + (failed.length ? `${failed.length} invoice update(s) rejected by Xero. ` + failed.map((f) => `${f.CustomerID} ${f.InvoiceNumber}: ${f.error}`).slice(0, 10).join('; ') + ' ' : '') + (notAcc.length ? `${notAcc.length} overweight event(s) neither written nor listed (control total): ` + notAcc.map((r) => `${r.CustomerID} ${r.detail}`).slice(0, 10).join('; ') : '') + (badReport.length ? ` supplier report columns missing: ${badReport.map((r) => r.detail).join('; ').slice(0, 300)}` : '') + (badDates.length ? ` ${badDates.map((r) => r.detail).join('; ').slice(0, 300)}` : ''),\n  problemPayload: { failed, notAccounted: notAcc }, planned: dry ? c.updates : undefined, applied: px.done, failed, review, alreadyApplied: c.alreadyApplied || [],\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4140,
+        300
+      ],
+      "id": "64c4887d-4acf-50b0-a8bd-f936aec2be04",
+      "name": "Build Recon Summary"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.DryRun }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4400,
+        300
+      ],
+      "id": "91c12c8f-fabc-5cba-abe7-c3cba2e0dc42",
+      "name": "Real Run?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.problemCount }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4660,
+        460
+      ],
+      "id": "93862aa8-20d0-5143-aa89-dcdfa60e1bbe",
+      "name": "Any Problems?"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Reconcile - Overweight & Service Credits (supplier report)"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.problemSeverity }}"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": "CUSTOMER_INVOICES"
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.RunType + ' ' + $('Build Recon Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.problemMessage }}"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $('Build Recon Summary').first().json.problemPayload }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4920,
+        540
+      ],
+      "id": "32573396-ee18-5582-8e8c-7a6d940fe0a4",
+      "name": "Build Exception - Run Problems"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        5180,
+        540
+      ],
+      "id": "e73ad459-c7e8-5215-a789-77750534fc6c",
+      "name": "Raise Exception - Run Problems"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Reconcile - Overweight & Service Credits (supplier report)"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "INFO"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": "CUSTOMER_INVOICES"
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.RunType + ' ' + $('Build Recon Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.AuditMessage }}"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ { counts: $('Build Recon Summary').first().json.counts, applied: $('Build Recon Summary').first().json.applied.map(a => a.InvoiceNumber + ' +' + a.addedOverweight + 'ow/' + a.addedCredits + 'cr') } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5440,
+        460
+      ],
+      "id": "542d4faf-ecfe-513f-b84b-827c531751c0",
+      "name": "Build Audit Entry - Run Complete"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        5700,
+        460
+      ],
+      "id": "a2004f7d-821f-54b5-89fd-e84a565e747c",
+      "name": "Log Audit - Run Complete"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "MAILGUN"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "api_key"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5960,
+        300
+      ],
+      "id": "00f4b4fc-735f-583f-bea2-2356ee4db0fe",
+      "name": "Request - Mailgun API Key"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        6220,
+        300
+      ],
+      "id": "12359f50-717d-5ebe-a079-ff36f97b3a9c",
+      "name": "Get Mailgun API Key"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "MAILGUN"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "sending_domain"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6480,
+        300
+      ],
+      "id": "6453748a-2be3-53b2-89e9-6e896e73af6d",
+      "name": "Request - Mailgun Domain"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        6740,
+        300
+      ],
+      "id": "5dea7a02-abf9-5d69-b87a-58b137d46305",
+      "name": "Get Mailgun Domain"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "NOTIFY"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "owner_email"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        7000,
+        300
+      ],
+      "id": "ad1e9193-b2c9-5563-928d-3b6edef0c4ba",
+      "name": "Request - Owner Email"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        7260,
+        300
+      ],
+      "id": "1d620107-127a-5ef6-8bff-5105415f4160",
+      "name": "Get Owner Email"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "const apiKey = $('Get Mailgun API Key').first().json.value;\nconst b64 = Buffer.from('api:' + apiKey).toString('base64');\nreturn [{ json: { authHeader: 'Basic ' + b64 } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7520,
+        300
+      ],
+      "id": "f0f1385f-280d-5594-bef5-f78bba0b1809",
+      "name": "Build Mailgun Auth Header"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.mailgun.net/v3/' + $('Get Mailgun Domain').first().json.value + '/messages' }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Build Mailgun Auth Header').first().json.authHeader }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "=Demo Waste Services Reports <reports@{{ $('Get Mailgun Domain').first().json.value }}>"
+            },
+            {
+              "name": "to",
+              "value": "={{ $('Get Owner Email').first().json.value }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $('Build Recon Summary').first().json.EmailSubject }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $('Build Recon Summary').first().json.EmailBody }}"
+            },
+            {
+              "name": "html",
+              "value": "={{ $('Build Recon Summary').first().json.EmailHtml }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        7780,
+        300
+      ],
+      "id": "0964aa73-3fa4-5635-b5fc-3d0b05ea6f8a",
+      "name": "Mailgun - Send Summary",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Reconcile - Overweight & Service Credits (supplier report)"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "WARNING"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Recon Summary').first().json.RunType + ' ' + $('Build Recon Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "=The overweight and credit check e-mail could not be sent. ({{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'unknown error' }})"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $('Build Recon Summary').first().json.counts }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        8040,
+        460
+      ],
+      "id": "3dff0d1a-e96a-5e3c-aee0-cb8bb1025ed6",
+      "name": "Build Exception - Summary Email Failed"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        8300,
+        460
+      ],
+      "id": "269d5996-b5f3-5798-b016-180f383c5e85",
+      "name": "Raise Exception - Summary Email Failed"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Normalize Recon Params').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Reconcile - Overweight & Service Credits (supplier report)"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "CRITICAL"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Normalize Recon Params').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "=The overweight and credit check did not run: Xero could not be read, so nothing was changed. It runs again at the next daily check. ({{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'unknown error' }})"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $json }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2580,
+        560
+      ],
+      "id": "39262f0d-8251-5ff8-868e-bb1e43d2ad21",
+      "name": "Build Exception - Xero Read Failed"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        2840,
+        560
+      ],
+      "id": "dbd877c4-44d6-53d1-8079-e526bb5b094e",
+      "name": "Raise Exception - Xero Read Failed"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "CUSTOMER_INVOICES",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Recon Params').first().json.ClientID }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2060,
+        520
+      ],
+      "id": "98b51cf5-ac14-53cd-b9f4-9dcc9f3842b4",
+      "name": "Supabase - Get Invoice Ledger",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Form Trigger - Upload Supplier Report": {
+      "main": [
+        [
+          {
+            "node": "Prepare Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Input": {
+      "main": [
+        [
+          {
+            "node": "Is Zip?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Zip?": {
+      "main": [
+        [
+          {
+            "node": "Decompress Zip",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Report Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decompress Zip": {
+      "main": [
+        [
+          {
+            "node": "Read Report Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Report Text": {
+      "main": [
+        [
+          {
+            "node": "Normalize Recon Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Recon Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Recon Params": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Active Customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Active Customers": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Active Services",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Active Services": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Invoice Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Get Invoices For Ledger": {
+      "main": [
+        [
+          {
+            "node": "Compute Reconciliation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Exception - Xero Read Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Reconciliation": {
+      "main": [
+        [
+          {
+            "node": "Is Dry Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Xero Read Failed": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Xero Read Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Dry Run?": {
+      "main": [
+        [
+          {
+            "node": "Build Recon Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Any Updates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Updates?": {
+      "main": [
+        [
+          {
+            "node": "Batch Updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Recon Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Updates": {
+      "main": [
+        [
+          {
+            "node": "Xero - Update Draft Invoices (Batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Update Draft Invoices (Batch)": {
+      "main": [
+        [
+          {
+            "node": "Parse Update Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Update Results": {
+      "main": [
+        [
+          {
+            "node": "Build Recon Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Recon Summary": {
+      "main": [
+        [
+          {
+            "node": "Real Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Real Run?": {
+      "main": [
+        [
+          {
+            "node": "Any Problems?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Request - Mailgun API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Problems?": {
+      "main": [
+        [
+          {
+            "node": "Build Exception - Run Problems",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Audit Entry - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Run Problems": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Run Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Raise Exception - Run Problems": {
+      "main": [
+        [
+          {
+            "node": "Build Audit Entry - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Audit Entry - Run Complete": {
+      "main": [
+        [
+          {
+            "node": "Log Audit - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Audit - Run Complete": {
+      "main": [
+        [
+          {
+            "node": "Request - Mailgun API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Mailgun API Key": {
+      "main": [
+        [
+          {
+            "node": "Get Mailgun API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Mailgun API Key": {
+      "main": [
+        [
+          {
+            "node": "Request - Mailgun Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Mailgun Domain": {
+      "main": [
+        [
+          {
+            "node": "Get Mailgun Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Mailgun Domain": {
+      "main": [
+        [
+          {
+            "node": "Request - Owner Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Owner Email": {
+      "main": [
+        [
+          {
+            "node": "Get Owner Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Owner Email": {
+      "main": [
+        [
+          {
+            "node": "Build Mailgun Auth Header",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Mailgun Auth Header": {
+      "main": [
+        [
+          {
+            "node": "Mailgun - Send Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mailgun - Send Summary": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Build Exception - Summary Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Summary Email Failed": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Summary Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Invoice Ledger": {
+      "main": [
+        [
+          {
+            "node": "Xero - Get Invoices For Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Australia/Sydney"
+  },
+  "active": false
+}

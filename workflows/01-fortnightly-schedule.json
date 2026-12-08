@@ -1,0 +1,68 @@
+{
+  "name": "P3-Trigger - Fortnightly Schedule",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 12 * *"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "0 9 26 * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "eb46a309-74c8-5048-bedb-ef35a5265adf",
+      "name": "Schedule Trigger - 12th and 26th 9am Sydney",
+      "notes": "Runs at 9am on the 12th and 26th of each month. The workflow timezone is Australia/Sydney."
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_INVOICE_GENERATION_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        220,
+        0
+      ],
+      "id": "e8d57a5e-351e-53f9-b822-70564c6380d3",
+      "name": "Execute P3-Core"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger - 12th and 26th 9am Sydney": {
+      "main": [
+        [
+          {
+            "node": "Execute P3-Core",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Australia/Sydney"
+  },
+  "active": false
+}

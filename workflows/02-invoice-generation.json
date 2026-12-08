@@ -1,0 +1,1820 @@
+{
+  "name": "P3-Core - Revenue Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ],
+      "id": "14698a80-d82c-5477-b1ce-28155f39c351",
+      "name": "Execute Workflow Trigger",
+      "notes": "Optional input: ClientID, RunType (AUTO, W1, W2), AsOfDate (YYYY-MM-DD), DryRun, Force, RentWeeks, OnlyCustomerIDs."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Decide which billing window this run covers.\n// Window 1 is the 1st to the 15th, window 2 is the 16th to the end of the month.\n// Australia/Sydney is the business timezone. The calendar maths below uses plain YYYY-MM-DD strings.\nconst input = $input.first().json || {};\nconst ClientID = input.ClientID || 'DEMO_CLIENT';\nconst sydneyToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' });\nconst asOf = /^\\d{4}-\\d{2}-\\d{2}$/.test(String(input.AsOfDate || '')) ? String(input.AsOfDate) : sydneyToday;\nconst [y, m, d] = asOf.split('-').map(Number);\nlet runType = String(input.RunType || 'AUTO').toUpperCase();\nif (!['AUTO', 'W1', 'W2'].includes(runType)) throw new Error(`RunType must be AUTO, W1 or W2 (got '${input.RunType}')`);\nif (runType === 'AUTO') runType = d <= 20 ? 'W1' : 'W2';          // the 12th run builds window 1, the 26th run builds window 2\nconst pad = (n) => String(n).padStart(2, '0');\nconst lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();\nconst startDay = runType === 'W1' ? 1 : 16;\nconst endDay = runType === 'W1' ? 15 : lastDay;\nconst rangeStart = `${y}-${pad(m)}-${pad(startDay)}`;\nconst rangeEnd = `${y}-${pad(m)}-${pad(endDay)}`;\n// The draft is dated on the day it is due to be sent, so nobody has to re-date it. A late run is dated today, never back-dated.\nconst InvoiceDate = asOf > rangeEnd ? asOf : rangeEnd;\nconst nextDay = new Date(Date.UTC(y, m - 1, endDay + 1));\n// Existing invoices are looked up to 10 days after the window, then judged by the service dates on their lines.\nconst lookEnd = new Date(Date.UTC(y, m - 1, endDay + 11));\n// ...and 14 days before it: an invoice of the previous window can already carry the first day of this one.\nconst lookStart = new Date(Date.UTC(y, m - 1, startDay - 14));\nconst truthy = (v) => v === true || String(v).toLowerCase() === 'true';\n// Bin rent: 2 weeks of rent per fortnightly invoice. LEGACY keeps the older count of weeks touched by the window.\nconst rentRaw = String(input.RentWeeks === undefined || input.RentWeeks === null || input.RentWeeks === '' ? '2' : input.RentWeeks).toUpperCase();\nif (!['LEGACY', '2'].includes(rentRaw)) throw new Error(`RentWeeks must be LEGACY or 2 (got '${input.RentWeeks}')`);\nconst RentWeeks = rentRaw === '2' ? 2 : 'LEGACY';\nconst only = Array.isArray(input.OnlyCustomerIDs) ? input.OnlyCustomerIDs.map(String) : (input.OnlyCustomerIDs ? String(input.OnlyCustomerIDs).split(',').map((s) => s.trim()).filter(Boolean) : []);\nreturn [{ json: {\n  ClientID, RunType: runType, AsOfDate: asOf, InvoiceDate, rangeStart, rangeEnd, DueDays: 3,\n  DryRun: truthy(input.DryRun), Force: truthy(input.Force), RentWeeks, OnlyCustomerIDs: only,\n  xeroWhere: `Type==\"ACCREC\" && Date >= DateTime(${lookStart.getUTCFullYear()}, ${lookStart.getUTCMonth() + 1}, ${lookStart.getUTCDate()}) && Date < DateTime(${lookEnd.getUTCFullYear()}, ${lookEnd.getUTCMonth() + 1}, ${lookEnd.getUTCDate()})`,\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ],
+      "id": "dbde6061-52bc-5e91-89b0-f7267d60ea4d",
+      "name": "Normalize Run Params"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "CUSTOMER_MASTER",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Run Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "Status",
+              "condition": "ilike",
+              "keyValue": "ACTIV%"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        760,
+        300
+      ],
+      "id": "a29d2b19-0f3e-52d5-ada0-fbc3c1ef0aef",
+      "name": "Supabase - Get Active Customers",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "SERVICE_MASTER",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Run Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "Status",
+              "condition": "ilike",
+              "keyValue": "ACTIV%"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        300
+      ],
+      "id": "35197ab0-89b5-573b-991b-c516726b87aa",
+      "name": "Supabase - Get Active Services",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "CONTRACT_MASTER",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Run Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "Status",
+              "condition": "ilike",
+              "keyValue": "ACTIV%"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        300
+      ],
+      "id": "2d1fe650-c0fc-5b60-91be-eecdb9843029",
+      "name": "Supabase - Get Active Contracts",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_XERO_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.Contacts || $response.body.Contacts.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 40,
+              "requestInterval": 1100
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1540,
+        300
+      ],
+      "id": "335e9ddb-b84c-5028-bd2d-54e4c23e98ed",
+      "name": "Xero - Get All Contacts",
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "url": "https://api.xero.com/api.xro/2.0/Invoices",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_XERO_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.Invoices || $response.body.Invoices.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 40,
+              "requestInterval": 1100
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "where",
+              "value": "={{ $('Normalize Run Params').first().json.xeroWhere }}"
+            },
+            {
+              "name": "Statuses",
+              "value": "DRAFT,SUBMITTED,AUTHORISED,PAID"
+            },
+            {
+              "name": "order",
+              "value": "InvoiceNumber"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1800,
+        300
+      ],
+      "id": "f0a7da50-eebf-5f21-8b4a-851a9c41a464",
+      "name": "Xero - Get Existing Invoices In Window",
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Invoice builder: grouping, quantities, fuel levy and header rules.\n// Pure function with no I/O: master data rows in, invoices out.\n\nfunction buildInvoices(rows, opts) {\n  const { rangeStart, rangeEnd, invoiceDate, dueDays } = opts; // 'YYYY-MM-DD' strings, inclusive range\n  const DAY = 86400000;\n  const DAY_MAP = { Su: 0, Mo: 1, Tu: 2, We: 3, Th: 4, Fr: 5, Sa: 6 };\n  const WASTE_LABEL = { GW: 'General Waste', CM: 'Commingled Recycling', RL: 'Recycling', OR: 'Organic', CA: 'Cardboard', PA: 'Paper', RENT: 'Bin Rental', GT: 'Grease Trap' };\n\n  const utc = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };\n  const iso = (t) => new Date(t).toISOString().slice(0, 10);\n  const mondayOf = (t) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY;\n  const rs = utc(rangeStart), re = utc(rangeEnd);\n\n  const norm = (v) => String(v ?? '').trim();\n  const normUpper = (v) => norm(v).toUpperCase();\n  const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;\n  const numOrNull = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };\n\n  function parseServiceDays(s) {\n    if (!s) return [];\n    return String(s).split(/[/,]/g).map((x) => x.trim()).filter(Boolean).map((x) => x.slice(0, 2));\n  }\n  function parseFuelLevyPct(v) {\n    if (v === null || v === undefined || v === '') return 0;\n    const n = Number(String(v).trim().replace('%', ''));\n    if (!Number.isFinite(n) || n <= 0) return 0;\n    if (n > 0 && n <= 1) return n * 100;\n    return n;\n  }\n  function weeksTouched() { let c = mondayOf(rs), n = 0; while (c <= re) { n++; c += 7 * DAY; } return n; }\n\n  function serviceDates(row) {\n    const frequency = Number(row['Frequency']) || 0;\n    const listed = parseServiceDays(String(row['Service Days'] ?? row['ServiceDays'] ?? row['Service_Days'] ?? ''))\n      .map((dc) => DAY_MAP[dc]).filter((n) => n !== undefined).sort((a, b) => a - b);\n    const out = [];\n    // A fortnightly (0.5) or four-weekly (0.25) service is collected on a fixed 14 or 28 day cycle.\n    // When the service has an anchor date, the collection dates are counted from it.\n    const periodDays = frequency === 0.5 ? 14 : (frequency === 0.25 ? 28 : 0);\n    const anchorTxt = norm(row['Anchor Date']);\n    if (periodDays && listed.length > 0 && /^\\d{4}-\\d{2}-\\d{2}$/.test(anchorTxt) && listed.includes(new Date(utc(anchorTxt)).getUTCDay())) {\n      const a = utc(anchorTxt), span = periodDays * DAY;\n      for (let t = rs; t <= re; t += DAY) {\n        if (listed.includes(new Date(t).getUTCDay()) && (((t - a) % span) + span) % span === 0) out.push(t);\n      }\n      if (!out.length) row.__nothingDue = true;   // the cycle has no collection in this window\n      return out.map(iso);\n    }\n    if (frequency > 0 && listed.length > 0) {\n      const anchor = mondayOf(rs);\n      const weeks = new Map();\n      for (let t = rs; t <= re; t += DAY) {\n        if (listed.includes(new Date(t).getUTCDay())) {\n          const w = Math.floor((t - anchor) / (7 * DAY));\n          if (!weeks.has(w)) weeks.set(w, []);\n          weeks.get(w).push(t);\n        }\n      }\n      for (const [w, dates] of Array.from(weeks.entries()).sort((a, b) => a[0] - b[0])) {\n        if (Number.isInteger(frequency)) out.push(...dates.slice(0, frequency));\n        else if (frequency === 0.5) { if (w % 2 === 0 && dates.length > 0) out.push(dates[0]); }\n        else { const take = Math.max(0, Math.floor((dates.length * frequency) / listed.length)); out.push(...dates.slice(0, take)); }\n      }\n    }\n    return out.map(iso);\n  }\n\n  const rentalWeeks = opts.rentWeeks === 2 ? 2 : weeksTouched();   // 2 weeks of rent per fortnightly invoice, otherwise the weeks touched by the window\n  const groups = new Map();\n  const skipped = []; // rows are never silently dropped: reported back\n  const notDue = [];  // cycle services with nothing due in this window, listed for review\n  for (const row of rows) {\n    const wasteType = normUpper(row['Waste Type']);\n    if (wasteType === 'GT') { skipped.push({ reason: 'GREASE_TRAP_EXCLUDED', CustomerID: row['Customer ID'], SupplierCustomerID: norm(row['Supplier Customer ID']) }); continue; }\n    const supplierId = norm(row['Supplier Customer ID']);\n    if (!supplierId) { skipped.push({ reason: 'NO_SUPPLIER_CUSTOMER_ID', CustomerID: row['Customer ID'], wasteType }); continue; }\n    if (!groups.has(supplierId)) groups.set(supplierId, { SupplierCustomerID: supplierId, LineItems: [] });\n    const itemCode = norm(row['Item Code']);\n    const isRent = wasteType === 'RENT' || itemCode === '4700';\n    const binQty = Number(row['Bin Quantity'] || 1) || 1;\n    const freq = Number(row['Frequency'] ?? 0) || 0;\n    const dates = isRent ? [] : serviceDates(row);\n    groups.get(supplierId).LineItems.push({\n      WWCustomerID: row['Customer ID'], CustomerName: row['Business Name'], ServiceType: row['Service Type'], BinSize: row['Bin Size (m3)'],\n      WasteType: row['Waste Type'], BinQuantity: row['Bin Quantity'], ItemCode: row['Item Code'], SalePerBin: row['Sale per Bin'],\n      IsRent: isRent, BillableQty: isRent ? freq * binQty * rentalWeeks : null, ServiceDates: dates, NothingDue: row.__nothingDue === true && !isRent,\n      OnCall: !isRent && /on\\s*call/i.test(String(row['Service Days'] ?? '')) && String(row['Bill Every Run'] ?? '').toLowerCase() !== 'true',\n      FuelLevyPct: parseFuelLevyPct(row['Fuel Levy'] ?? row.FuelLevy ?? row['FuelLevy'] ?? row['Fuel_Levy']),\n      Region: row['State'], Frequency: row['Frequency'], ServiceDays: row['Service Days'], AnchorDate: norm(row['Anchor Date']),\n    });\n  }\n\n  const invoices = [];\n  for (const g of groups.values()) {\n    const first = g.LineItems[0];\n    const lines = [];\n    for (const li of g.LineItems) {\n      // A cycle service with nothing due is left off the invoice and listed for review.\n      if (li.NothingDue) { notDue.push({ CustomerID: li.WWCustomerID, detail: `${li.WasteType} every ${Number(li.Frequency) === 0.5 ? 14 : 28} days counted from ${li.AnchorDate}: nothing is due ${rangeStart} to ${rangeEnd}, so it is not billed - if the supplier did collect, correct the cycle date` }); continue; }\n      if (li.OnCall) continue;      // on-call services are billed when collected, not on every run\n      const wasteTypeCode = normUpper(li.WasteType);\n      let desc = '';\n      if (li.BinSize) { const liters = Math.round(Number(li.BinSize) * 1000); if (!Number.isNaN(liters) && liters > 0) desc += `${liters}L `; }\n      const label = WASTE_LABEL[wasteTypeCode] || WASTE_LABEL[li.WasteType] || li.WasteType || 'Waste';\n      desc += `${label}`;\n      if (wasteTypeCode !== 'RENT') desc += ' Bin';\n      if (li.ServiceType) desc += ` (${li.ServiceType})`;\n      desc = desc.trim() || 'Waste Management Service';\n      const binQty = Number(li.BinQuantity || 1) || 1;\n      const billable = li.BillableQty !== undefined && li.BillableQty !== null ? numOrNull(li.BillableQty) : null;\n      const itemCode = li.ItemCode ? String(li.ItemCode).trim() : '';\n      const base = { UnitAmount: Number(li.SalePerBin || 0), TaxType: 'OUTPUT' };\n      // The account code is always sent with the item code: some Xero items have no default\n      // sales account, and a line without an account cannot be approved.\n      const codeProps = itemCode ? { ItemCode: itemCode, AccountCode: itemCode } : { AccountCode: '200' };\n      const dates = billable === null ? li.ServiceDates : [];\n      if (dates.length > 0) {\n        const counts = {};\n        for (const d of dates) counts[d] = (counts[d] || 0) + 1;\n        for (const [d, c] of Object.entries(counts)) lines.push({ Description: `${desc}\\nService Date: ${d}`, Quantity: binQty * Number(c), ...base, ...codeProps });\n      } else {\n        const qty = billable !== null && !Number.isNaN(billable) ? billable : binQty;\n        lines.push({ Description: desc, Quantity: qty, ...base, ...codeProps });\n      }\n    }\n    let fuelPct = 0;\n    for (const li of g.LineItems) { if (li.FuelLevyPct > 0) { fuelPct = li.FuelLevyPct; break; } }\n    if (fuelPct > 0) {\n      const base = lines.reduce((s, l) => (String(l.ItemCode || '') === '4750' ? s : s + Number(l.Quantity || 0) * Number(l.UnitAmount || 0)), 0);\n      const levy = round2(base * (fuelPct / 100));\n      if (levy > 0) lines.push({ ItemCode: '4750', AccountCode: '4750', Description: 'Fuel levy', Quantity: 1, UnitAmount: levy });\n    }\n    if (lines.length === 0) { if (!g.LineItems.every((l) => l.NothingDue || l.OnCall)) skipped.push({ reason: 'NO_BILLABLE_LINES', SupplierCustomerID: g.SupplierCustomerID, CustomerID: first.WWCustomerID }); continue; }\n    const due = new Date(utc(invoiceDate) + (dueDays || 0) * DAY).toISOString().slice(0, 10);\n    invoices.push({\n      SupplierCustomerID: g.SupplierCustomerID,\n      CustomerIDs: Array.from(new Set(g.LineItems.map((l) => l.WWCustomerID))),\n      ContactName: first.CustomerName,\n      FuelLevyPct: fuelPct,                                   // lets the duplicate check recalculate the levy when lines billed elsewhere are left out\n      Invoice: { Type: 'ACCREC', Status: 'DRAFT', Date: invoiceDate, DueDate: due, LineAmountTypes: 'Exclusive', CurrencyCode: 'AUD', Reference: first.WWCustomerID, LineItems: lines },\n    });\n  }\n  return { invoices, skipped, notDue, rentalWeeks };\n}\n\n// ---- Build this window's invoices, resolve each Xero contact, skip anything already\n// invoiced and hold anything doubtful.\nconst run = $('Normalize Run Params').first().json;\nconst customers = $('Supabase - Get Active Customers').all().map((i) => i.json).filter((r) => r && r.CustomerID);\nconst services = $('Supabase - Get Active Services').all().map((i) => i.json).filter((r) => r && r.ServiceID);\nconst contracts = $('Supabase - Get Active Contracts').all().map((i) => i.json).filter((r) => r && r.ContractID);\nconst xeroContacts = $('Xero - Get All Contacts').all().flatMap((i) => (i.json && i.json.Contacts) || []);\nconst xeroExisting = $('Xero - Get Existing Invoices In Window').all().flatMap((i) => (i.json && i.json.Invoices) || []);\n// Never judge from a truncated list: if Xero says more invoices match than arrived,\n// stop the run instead of guessing.\n{ const pg = $('Xero - Get Existing Invoices In Window').all().map((i) => i.json && i.json.pagination).filter(Boolean);\n  const want = pg.reduce((m, q) => Math.max(m, Number(q.itemCount) || 0), 0);\n  if (want > xeroExisting.length) throw new Error(`Xero reported ${want} invoices in the look-up window but only ${xeroExisting.length} arrived - the list is truncated, nothing can be judged (check the paging option of the Xero node)`); }\n// ledger rows written by earlier attempts of this same run\nconst safeAll = (n) => { try { return $(n).all().map((i) => i.json).filter(Boolean); } catch (e) { return []; } };\nconst runEventId = `P3-${run.RunType}-${run.rangeStart}`;\nconst ledgerByCust = new Map();\nfor (const r of safeAll('Supabase - Get Run Ledger')) {\n  if (!r.CustomerID || !r.XeroInvoiceNumber || r.SourceEventID !== runEventId) continue;\n  if (!ledgerByCust.has(r.CustomerID)) ledgerByCust.set(r.CustomerID, []);\n  ledgerByCust.get(r.CustomerID).push(r);\n}\n\nconst custById = new Map(customers.map((c) => [c.CustomerID, c]));\nconst contractByCust = new Map();\nfor (const k of contracts) if (!contractByCust.has(k.CustomerID)) contractByCust.set(k.CustomerID, k);\n\nfunction padSupplier(s) {\n  s = String(s ?? '').trim();\n  const m = s.match(/^(\\d+)\\.(\\d+)([A-Za-z]?)$/);\n  return m ? `${m[1]}.${m[2].padEnd(3, '0')}${m[3].toUpperCase()}` : s;\n}\nfunction acctSupplier(a) { return padSupplier(String(a ?? '').trim().replace(/^ID\\d+\\s*-\\s*/i, '')); }\nconst STOP = new Set(['the', 'pty', 'ltd', 'and', 'co', 'living', 'demo', 'waste']);\nconst toks = (x) => new Set((String(x ?? '').toLowerCase().replace(/&/g, ' and ').match(/[a-z0-9]+/g) || []).filter((t) => !STOP.has(t)));\nfunction nameSim(a, b) {\n  const A = toks(a), B = toks(b);\n  if (!A.size || !B.size) return 0;\n  let n = 0; for (const t of A) if (B.has(t)) n++;\n  return n / Math.min(A.size, B.size);\n}\nconst normName = (s) => String(s ?? '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');\n\n// ---- map the master data to the builder's column names, in a stable order\nconst rows = services\n  .filter((s) => custById.has(s.CustomerID))\n  .filter((s) => !run.OnlyCustomerIDs.length || run.OnlyCustomerIDs.includes(s.CustomerID))\n  .sort((a, b) => (a.CustomerID === b.CustomerID ? (parseInt(String(a.ServiceID).replace(/\\D/g, ''), 10) || 0) - (parseInt(String(b.ServiceID).replace(/\\D/g, ''), 10) || 0) : String(a.CustomerID).localeCompare(String(b.CustomerID))))\n  .map((s) => {\n    const a = s.Attributes || {}; const c = custById.get(s.CustomerID);\n    return {\n      'Customer ID': s.CustomerID, 'Supplier Customer ID': padSupplier(s.SupplierCustomerNumber), 'Business Name': c.SiteName,\n      'Service Type': s.ServiceType ?? '', 'Bin Quantity': s.BinQuantity ?? '', 'Bin Size (m3)': a.BinSize ?? '', 'Item Code': a.ItemCode ?? '',\n      'Waste Type': a.WasteType ?? '', 'Fuel Levy': a.FuelLevy ?? '', 'Frequency': s.Frequency ?? '', 'Service Days': s.ServiceDay ?? '',\n      'Sale per Bin': s.SalePerBin ?? '', 'State': c.State ?? '', 'Anchor Date': a.AnchorDate ?? '', 'Bill Every Run': a.BillEveryRun ?? '',\n    };\n  });\nconst orphanServices = services.filter((s) => !custById.has(s.CustomerID) && (!run.OnlyCustomerIDs.length || run.OnlyCustomerIDs.includes(s.CustomerID))).length;\n\nconst built = buildInvoices(rows, { rangeStart: run.rangeStart, rangeEnd: run.rangeEnd, invoiceDate: run.InvoiceDate, dueDays: run.DueDays, rentWeeks: run.RentWeeks });\n\n// ---- existing Xero invoices per contact\n// The same customer can sit under another contact, so match by contact id or by name\n// to prevent double billing.\nconst existingByContact = new Map();\nconst existingByName = new Map();\nconst existingByRef = new Map();       // invoices can also be tied to a customer through their Reference field\nconst existingByNumber = new Map();\nconst normRef = (x) => String(x || '').trim().toUpperCase().replace(/^(ID\\d+)R$/, '$1');\nconst addTo = (map, key, rec) => { if (!key) return; if (!map.has(key)) map.set(key, []); map.get(key).push(rec); };\nfor (const inv of xeroExisting) {\n  const st = String(inv.Status || '').toUpperCase();\n  if (st === 'VOIDED' || st === 'DELETED') continue;\n  const lines = Array.isArray(inv.LineItems) ? inv.LineItems : [];\n  // ex-GST value of the invoice's own service lines (overweight and credit lines are added later)\n  const exclusive = !inv.LineAmountTypes || String(inv.LineAmountTypes).toUpperCase() === 'EXCLUSIVE';\n  const baseSub = exclusive && lines.length ? Math.round(lines.filter((l) => !['4730', '5001'].includes(String(l.ItemCode || '').trim()) && !/^service credit\\b/i.test(String(l.Description || '').trim())).reduce((s, l) => s + (Number.isFinite(Number(l.LineAmount)) ? Number(l.LineAmount) : Number(l.Quantity) * Number(l.UnitAmount)), 0) * 100) / 100 : null;\n  const rec = { InvoiceNumber: inv.InvoiceNumber, Status: inv.Status, Date: String(inv.DateString || '').slice(0, 10), Total: inv.Total, Contact: inv.Contact && inv.Contact.Name, baseSub, exclusive,\n    lines: lines.map((l) => ({ ItemCode: String(l.ItemCode || '').trim(), Description: String(l.Description || ''), Quantity: Number(l.Quantity), UnitAmount: Number(l.UnitAmount) })),\n    hasLines: lines.length > 0, codes: lines.map((l) => String(l.ItemCode || '').trim()).filter(Boolean), descs: lines.map((l) => normName(String(l.Description || '').split('\\n')[0])) };\n  addTo(existingByContact, inv.Contact && inv.Contact.ContactID, rec);\n  addTo(existingByName, normName(inv.Contact && inv.Contact.Name), rec);\n  addTo(existingByRef, normRef(inv.Reference), rec);\n  existingByNumber.set(rec.InvoiceNumber, rec);\n}\n\nconst activeContacts = xeroContacts.filter((c) => String(c.ContactStatus || 'ACTIVE').toUpperCase() === 'ACTIVE');\nconst bySupplier = new Map();\nfor (const c of activeContacts) {\n  if (!c.AccountNumber) continue;\n  const k = acctSupplier(c.AccountNumber);\n  if (!bySupplier.has(k)) bySupplier.set(k, []);\n  bySupplier.get(k).push(c);\n}\nconst contactById = new Map(xeroContacts.map((c) => [c.ContactID, c]));\nconst byName = new Map();\nfor (const c of activeContacts) { const k = normName(c.Name); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(c); }\n\nconst ready = [], held = [], alreadyInvoiced = [], notes = [], duplicates = [];\n// ---- service line helpers: an invoice is judged by its lines (item code and service date)\nconst NOT_SERVICE = new Set(['4730', '4750', '5001']);                      // overweight, fuel levy, service credit: added or derived later\nconst svcDatesOfLine = (l) => [...String(l.Description || '').matchAll(/Service Date:\\s*(\\d{4}-\\d{2}-\\d{2})/g)].map((mm) => mm[1]);\n// a dated line typed by hand without an item code is a service line too\nconst isServiceLine = (l) => { const c = String(l.ItemCode || '').trim(), d = String(l.Description || '').trim(); return !NOT_SERVICE.has(c) && !/^service credit\\b/i.test(d) && !/\\b(over ?weight|excess ?weight)\\b/i.test(d.split('\\n')[0]) && (c !== '' || svcDatesOfLine(l).length > 0); };\nconst r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;\nconst hold = (spec, code, detail) => held.push({ SupplierCustomerID: spec.SupplierCustomerID, CustomerIDs: spec.CustomerIDs, ContactName: spec.ContactName, code, detail });\n\nfor (const spec of built.invoices) {\n  const custIds = spec.CustomerIDs;\n  if (custIds.length !== 1) { hold(spec, 'SUPPLIER_ID_SHARED_BY_CUSTOMERS', `Supplier customer number ${spec.SupplierCustomerID} is used by ${custIds.join(', ')}`); continue; }\n  const cust = custById.get(custIds[0]);\n  const contract = contractByCust.get(custIds[0]);\n  if (!contract) { hold(spec, 'NO_ACTIVE_CONTRACT', `No active CONTRACT_MASTER row for ${custIds[0]}`); continue; }\n  // a line without an account can never be approved in Xero: hold the invoice and say so\n  const noAccount = spec.Invoice.LineItems.filter((l) => !String(l.AccountCode || '').trim());\n  if (noAccount.length) { hold(spec, 'LINE_WITHOUT_ACCOUNT', `${noAccount.length} line(s) have no account code: ${noAccount.map((l) => String(l.Description).split('\\n')[0]).join('; ')}`); continue; }\n  const badPrice = spec.Invoice.LineItems.filter((l) => !(Number(l.UnitAmount) > 0));\n  if (badPrice.length) { hold(spec, 'MISSING_OR_ZERO_PRICE', `${badPrice.length} line(s) have no price: ${badPrice.map((l) => l.Description.split('\\n')[0]).join('; ')}`); continue; }\n\n  // ---- Xero contact resolution: stored id, then supplier customer number, then exact name. Never guess.\n  let contact = null, method = null, why = null;\n  if (cust.XeroContactID) {\n    const c = contactById.get(cust.XeroContactID);\n    if (c && String(c.ContactStatus || 'ACTIVE').toUpperCase() === 'ACTIVE') { contact = c; method = 'STORED_ID'; }\n    else notes.push(`${custIds[0]}: stored XeroContactID not found/active in Xero - re-resolving by supplier number`);\n  }\n  if (!contact) {\n    const hits = bySupplier.get(padSupplier(spec.SupplierCustomerID)) || [];\n    if (hits.length === 1) {\n      const sim = nameSim(spec.ContactName, hits[0].Name);\n      if (sim >= 0.5) { contact = hits[0]; method = 'SUPPLIER_NUMBER'; }\n      else { hold(spec, 'CONTACT_NAME_MISMATCH', `Supplier number ${spec.SupplierCustomerID} matches Xero contact '${hits[0].Name}' but the customer is '${spec.ContactName}' - check the number before billing`); continue; }\n    } else if (hits.length > 1) { hold(spec, 'AMBIGUOUS_CONTACT', `Supplier number ${spec.SupplierCustomerID} matches ${hits.length} Xero contacts: ${hits.map((h) => h.Name).join(' | ')}`); continue; }\n    else {\n      const nm = byName.get(normName(spec.ContactName)) || [];\n      if (nm.length === 1) { contact = nm[0]; method = 'EXACT_NAME'; }\n      else { hold(spec, 'NO_XERO_CONTACT', `No Xero contact with supplier number ${spec.SupplierCustomerID}${nm.length > 1 ? ` and ${nm.length} contacts share the name` : ' and no exact name match'}`); continue; }\n    }\n  }\n  let lines = spec.Invoice.LineItems;\n  let partial = null;\n  const ex = [...(existingByContact.get(contact.ContactID) || []), ...(existingByName.get(normName(contact.Name)) || []), ...(existingByName.get(normName(spec.ContactName)) || []), ...(existingByRef.get(custIds[0]) || [])];\n  const dedup = ex.filter((e, i) => ex.findIndex((o) => o.InvoiceNumber === e.InvoiceNumber) === i);\n  const existingRec = (list) => list.map((e) => ({ InvoiceNumber: e.InvoiceNumber, Status: e.Status, Date: e.Date, Total: e.Total, Contact: e.Contact, BaseSubTotal: e.baseSub, Exclusive: e.exclusive, Lines: e.lines }));\n  const skipRec = (reason, list) => ({ SupplierCustomerID: spec.SupplierCustomerID, CustomerID: custIds[0], ContactName: contact.Name, reason,\n    expectedSubTotal: r2(spec.Invoice.LineItems.reduce((t, l) => t + Number(l.Quantity) * Number(l.UnitAmount), 0)),\n    expectedLines: spec.Invoice.LineItems.map((l) => ({ ItemCode: String(l.ItemCode || '').trim(), Description: String(l.Description || '').split('\\n')[0], UnitAmount: Number(l.UnitAmount) })),\n    existing: existingRec(list) });\n\n  // ---- the same service line billed on two invoices of one customer is a double bill: always reported\n  { const seen = new Map();\n    for (const e of dedup) for (const l of e.lines) {\n      if (!isServiceLine(l) || !String(l.ItemCode || '').trim()) continue;\n      for (const d of svcDatesOfLine(l)) { const k = `${l.ItemCode}|${d}`; if (!seen.has(k)) seen.set(k, new Map()); if (!seen.get(k).has(e.InvoiceNumber)) seen.get(k).set(e.InvoiceNumber, { Status: e.Status, Quantity: l.Quantity, UnitAmount: l.UnitAmount }); }\n    }\n    for (const [k, byInv] of seen) if (byInv.size > 1) { const [code, d] = k.split('|'); duplicates.push({ CustomerID: custIds[0], ContactName: contact.Name, ItemCode: code, ServiceDate: d, Invoices: [...byInv].map(([n, v]) => ({ InvoiceNumber: n, ...v })) }); }\n  }\n\n  if (!run.Force) {\n    // A. this run already created the customer's invoice and it still exists in Xero: build nothing more\n    const ledgerLive = (ledgerByCust.get(custIds[0]) || []).map((r) => existingByNumber.get(r.XeroInvoiceNumber)).filter(Boolean);      // looked up by invoice number, so it counts wherever it sits now\n    if (ledgerLive.length) { alreadyInvoiced.push(skipRec('SAME_RUN_LEDGER', ledgerLive)); continue; }\n  }\n  {\n    // B. line level check, also on a forced run.\n    // (item code, service date) pairs already billed on any invoice that is not voided or deleted,\n    // counted per bin, so a second bin of the same item on the same day is not taken as billed.\n    // A hand-typed line can carry another item code, so a line with the same first description\n    // line on the same date also counts, once.\n    const descKey = (l) => normName(String(l.Description || '').split('\\n')[0]);\n    const itemKey = (l) => String(l.ItemCode || '').trim() || `~${descKey(l)}`;\n    const dated = lines.filter((l) => svcDatesOfLine(l).length > 0 && isServiceLine(l));\n    const wanted = new Map();                          // 'item|date' of this draft -> description key\n    for (const l of dated) for (const d of svcDatesOfLine(l)) wanted.set(`${itemKey(l)}|${d}`, descKey(l));\n    const billed = new Map(), billedQty = new Map();\n    for (const e of dedup) for (const l of e.lines) {\n      if (!isServiceLine(l)) continue;\n      for (const d of svcDatesOfLine(l)) {\n        const own = `${itemKey(l)}|${d}`, dk = descKey(l);\n        const k = wanted.has(own) ? own : ([...wanted].find(([key, text]) => text && text === dk && key.endsWith(`|${d}`)) || [own])[0];\n        if (!billed.has(k)) billed.set(k, []);\n        if (!billed.get(k).includes(e.InvoiceNumber)) billed.get(k).push(e.InvoiceNumber);\n        billedQty.set(k, (billedQty.get(k) || 0) + (Number(l.Quantity) || 0));\n      }\n    }\n    const lineKeys = (l) => svcDatesOfLine(l).map((d) => `${itemKey(l)}|${d}`);\n    if (dated.length) {\n      // a pair billed for fewer bins than needed now is held for a person, never silently skipped\n      const needQty = new Map();\n      for (const l of dated) for (const k of lineKeys(l)) needQty.set(k, (needQty.get(k) || 0) + (Number(l.Quantity) || 0));\n      const short = [...needQty].filter(([k, n]) => billed.has(k) && (billedQty.get(k) || 0) < n);\n      if (short.length) { hold(spec, 'PARTIAL_QUANTITY_BILLED', short.map(([k, n]) => `${k.replace(/^~[^|]*/, 'line').replace('|', ' on ')}: ${billedQty.get(k) || 0} bin(s) already billed, ${n} to bill`).join('; ') + ' - check before billing'); continue; }\n      const covered = dated.filter((l) => lineKeys(l).every((k) => billed.has(k)));\n      if (covered.length === dated.length) {\n        const nums = new Set(covered.flatMap((l) => lineKeys(l).flatMap((k) => billed.get(k))));\n        alreadyInvoiced.push(skipRec('ALL_SERVICE_LINES_BILLED', dedup.filter((e) => nums.has(e.InvoiceNumber)))); continue;\n      }\n      if (covered.length) {\n        // some lines are already billed: build from the rest and recalculate the fuel levy\n        const coveredSet = new Set(covered);\n        const kept = lines.filter((l) => !coveredSet.has(l) && String(l.ItemCode || '').trim() !== '4750');\n        const base = kept.reduce((t, l) => t + Number(l.Quantity) * Number(l.UnitAmount), 0);\n        const levy = spec.FuelLevyPct > 0 ? r2(base * (spec.FuelLevyPct / 100)) : 0;\n        if (levy > 0) kept.push({ ItemCode: '4750', AccountCode: '4750', Description: 'Fuel levy', Quantity: 1, UnitAmount: levy });\n        partial = { coveredLines: covered.map((l) => ({ ItemCode: String(l.ItemCode || '').trim(), Description: String(l.Description || '').split('\\n')[0], ServiceDate: svcDatesOfLine(l)[0], Quantity: Number(l.Quantity), UnitAmount: Number(l.UnitAmount), BilledOn: [...new Set(lineKeys(l).flatMap((k) => billed.get(k)))] })),\n          leftOutAmount: r2(covered.reduce((t, l) => t + Number(l.Quantity) * Number(l.UnitAmount), 0)) };\n        lines = kept;\n        notes.push(`${custIds[0]}: ${covered.length} service line(s) already billed on ${[...new Set(partial.coveredLines.flatMap((c) => c.BilledOn))].join(', ')} were left out ($${partial.leftOutAmount.toFixed(2)}); the invoice is built from the other lines`);\n      }\n    } else {\n      // no dated line at all (rent only): look for the same kind of line dated inside the window\n      const specCodes = new Set(spec.Invoice.LineItems.map((l) => String(l.ItemCode || '').trim()).filter(Boolean));\n      const specDescs = new Set(spec.Invoice.LineItems.map((l) => normName(String(l.Description || '').split('\\n')[0])));\n      const sameKind = (e) => !e.hasLines || e.codes.some((c) => specCodes.has(c)) || e.descs.some((d) => specDescs.has(d));\n      const inWin = (x) => x >= run.rangeStart && x <= run.rangeEnd;\n      const uniq = dedup.filter((e) => sameKind(e) && inWin(e.Date));\n      if (uniq.length) { alreadyInvoiced.push(skipRec('UNDATED_LINES_SAME_WINDOW', uniq)); continue; }\n    }\n  }\n  const subTotal = r2(lines.reduce((t, l) => t + Number(l.Quantity) * Number(l.UnitAmount), 0));\n  ready.push({\n    idx: ready.length, SupplierCustomerID: spec.SupplierCustomerID, CustomerID: custIds[0], ContractID: contract.ContractID,\n    ContactName: contact.Name, XeroContactID: contact.ContactID, ResolutionMethod: method, SubTotal: subTotal, Partial: partial,\n    Invoice: { ...spec.Invoice, LineItems: lines, Contact: { ContactID: contact.ContactID } },\n  });\n}\n\n// ---- review notes: informational, never blocking\nconst review = (built.notDue || []).map((n) => ({ CustomerID: n.CustomerID, kind: 'NOT_DUE_THIS_PERIOD', detail: n.detail }));\nfor (const r of rows) {\n  const wt = String(r['Waste Type']).toUpperCase();\n  if (wt === 'GT' || wt === 'RENT' || String(r['Item Code']) === '4700') continue;\n  const f = Number(r['Frequency']); const days = String(r['Service Days'] || '').trim();\n  if (/on\\s*call/i.test(days) && String(r['Bill Every Run'] ?? '').toLowerCase() !== 'true') review.push({ CustomerID: r['Customer ID'], kind: 'ON_CALL_NOT_BILLED', detail: `${wt}, $${Number(r['Sale per Bin'] || 0).toFixed(2)}: on call, not on the invoice (add it if it was collected)` });\n  else if (!(f > 0) || !/[A-Za-z]{2}/.test(days)) review.push({ CustomerID: r['Customer ID'], kind: 'BILLED_ONCE_PER_RUN', detail: `${wt} freq '${r['Frequency']}' day '${days || '-'}' $${r['Sale per Bin']} - no collection dates, billed once per run (legacy behaviour)` });\n  else if (!Number.isInteger(f) && !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(r['Anchor Date'] || '').trim())) review.push({ CustomerID: r['Customer ID'], kind: 'FRACTIONAL_FREQUENCY', detail: `${wt} freq ${f} day '${days}' $${r['Sale per Bin']} - legacy rule: 0.5 = alternate weeks, 0.25 = once per run` });\n}\n\nreturn [{ json: {\n  run, ready, held, alreadyInvoiced, duplicates, skipped: built.skipped, review, notes,\n  counts: { services: services.length, customers: customers.length, groups: built.invoices.length, ready: ready.length, partial: ready.filter((r) => r.Partial).length, held: held.length, alreadyInvoiced: alreadyInvoiced.length, duplicates: duplicates.length, orphanServices, rentalWeeks: built.rentalWeeks },\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2060,
+        300
+      ],
+      "id": "6f8c7174-c81b-5c1d-9ade-6b3608564d19",
+      "name": "Build Invoices (Legacy Parity)"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.run.DryRun }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2320,
+        300
+      ],
+      "id": "f6bee960-744a-59b9-9dcc-e2123bc3f899",
+      "name": "Is Dry Run?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.ready.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2580,
+        380
+      ],
+      "id": "52ca01fe-219b-5deb-8e2c-e7bd1b572eb7",
+      "name": "Any Ready Invoices?"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One validation payload per invoice about to be created. The validator sums line amounts, so each line total is sent.\nconst b = $('Build Invoices (Legacy Parity)').first().json;\nreturn b.ready.map((r) => ({ json: {\n  RecordType: 'CUSTOMER_INVOICE', ClientID: b.run.ClientID, CustomerID: r.CustomerID, ContractID: r.ContractID, XeroContactID: r.XeroContactID,\n  InvoiceDate: r.Invoice.Date, DueDate: r.Invoice.DueDate,\n  Lines: r.Invoice.LineItems.map((l) => ({ unitAmount: String(Math.round(Number(l.Quantity) * Number(l.UnitAmount) * 10000) / 10000) })),\n  InvoiceTotal: r.SubTotal, _idx: r.idx,\n} }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        380
+      ],
+      "id": "6fd957ae-5c60-5463-8db0-4dbb59864015",
+      "name": "Prepare GS-20 Inputs"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_VALIDATION_WORKFLOW_ID"
+        },
+        "mode": "each"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        3100,
+        380
+      ],
+      "id": "ea911e41-a820-51b3-b078-a15f8f43c46e",
+      "name": "Run GS-20 Validation"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// CRITICAL results hold that invoice for a person. Warnings proceed and are reported.\nconst b = $('Build Invoices (Legacy Parity)').first().json;\nconst results = $input.all().map((i) => i.json);\nconst mismatch = results.length !== b.ready.length;\nconst passed = [], gsHeld = [], gsWarnings = [];\nb.ready.forEach((r, i) => {\n  const g = mismatch ? { severity: 'CRITICAL', issues: [{ message: `GS-20 returned ${results.length} results for ${b.ready.length} invoices - not trusting any of them` }] } : (results[i] || { severity: 'CRITICAL', issues: [{ message: 'No GS-20 result' }] });\n  if (g.severity === 'CRITICAL') gsHeld.push({ SupplierCustomerID: r.SupplierCustomerID, CustomerIDs: [r.CustomerID], ContactName: r.ContactName, code: 'GS20_CRITICAL', detail: (g.issues || []).map((x) => x.message).join('; ') });\n  else { if (g.severity === 'WARNING') gsWarnings.push({ CustomerID: r.CustomerID, issues: g.issues }); passed.push({ ...r, gs20: g.severity }); }\n});\nreturn [{ json: { passed, gsHeld, gsWarnings } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        380
+      ],
+      "id": "cda4c5ac-ca30-5682-a35c-028cb05f9fd4",
+      "name": "Collect GS-20 Results"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.passed.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3620,
+        380
+      ],
+      "id": "ba47ef1b-6154-5bae-8a6a-a8b3fa6609de",
+      "name": "Any Passed GS-20?"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Xero accepts up to 50 invoices per request. 25 keeps each request small and well inside the rate limit.\nconst c = $('Collect GS-20 Results').first().json;\nconst SIZE = 25; const out = [];\nfor (let i = 0; i < c.passed.length; i += SIZE) {\n  const slice = c.passed.slice(i, i + SIZE);\n  out.push({ json: { batch: out.length, specIdx: slice.map((p) => p.idx), Invoices: slice.map((p) => p.Invoice) } });\n}\nreturn out;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3880,
+        380
+      ],
+      "id": "852a689a-5622-5b81-bfd4-8d76c79961ce",
+      "name": "Batch For Xero"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.xero.com/api.xro/2.0/Invoices?SummarizeErrors=false",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Xero-tenant-id",
+              "value": "YOUR_XERO_TENANT_ID"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { Invoices: $json.Invoices } }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2500
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4140,
+        380
+      ],
+      "id": "d10d67c2-5b41-5998-99e0-03350dce7cfd",
+      "name": "Xero - Create Draft Invoices (Batch)",
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "No retryOnFail on purpose: a retried POST after a timeout could create duplicates. A failed/timed-out batch is reported; re-running the same window skips anything Xero already holds."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Xero is called with SummarizeErrors=false, so every invoice in a batch is reported OK or ERROR on its own.\nconst c = $('Collect GS-20 Results').first().json;\nconst batches = $('Batch For Xero').all().map((i) => i.json);\nconst resp = $input.all().map((i) => i.json);\nconst byIdx = new Map(c.passed.map((p) => [p.idx, p]));\nconst brief = (s) => ({ idx: s.idx, CustomerID: s.CustomerID, SupplierCustomerID: s.SupplierCustomerID, ContactName: s.ContactName });\nconst created = [], failed = [];\nbatches.forEach((b, bi) => {\n  const r = resp[bi] || {};\n  const list = Array.isArray(r.Invoices) ? r.Invoices : null;\n  if (!list || list.length !== b.specIdx.length) {\n    const err = (r.error && (r.error.message || JSON.stringify(r.error))) || r.message || `Xero returned ${list ? list.length : 'no'} invoices for a batch of ${b.specIdx.length}`;\n    for (const idx of b.specIdx) failed.push({ ...brief(byIdx.get(idx)), error: String(err).slice(0, 400), retryable: true });\n    return;\n  }\n  list.forEach((inv, k) => {\n    const spec = byIdx.get(b.specIdx[k]);\n    const ok = String(inv.StatusAttributeString || '').toUpperCase() === 'OK' && inv.InvoiceID && !inv.HasErrors;\n    if (ok) created.push({ ...brief(spec), XeroInvoiceID: inv.InvoiceID, XeroInvoiceNumber: inv.InvoiceNumber, SubTotal: typeof inv.SubTotal === 'number' ? inv.SubTotal : spec.SubTotal, Total: inv.Total, Status: inv.Status || 'DRAFT', InvoiceDate: spec.Invoice.Date, DueDate: spec.Invoice.DueDate });\n    else failed.push({ ...brief(spec), error: ((inv.ValidationErrors || []).map((v) => v.Message).join('; ') || 'Xero rejected the invoice').slice(0, 400), retryable: false });\n  });\n});\nreturn [{ json: { created, failed } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        380
+      ],
+      "id": "a614bff1-bbb9-50e6-aa7f-a25dd160d35e",
+      "name": "Parse Xero Results"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.created.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4660,
+        380
+      ],
+      "id": "2bad6bef-b6ad-52ef-b478-3e24686d474f",
+      "name": "Any Created?"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "const p = $('Parse Xero Results').first().json; const run = $('Normalize Run Params').first().json;\nreturn p.created.map((c) => ({ json: {\n  ClientID: run.ClientID, CustomerID: c.CustomerID, XeroInvoiceID: c.XeroInvoiceID, XeroInvoiceNumber: c.XeroInvoiceNumber, Amount: c.SubTotal,\n  InvoiceDate: c.InvoiceDate, DueDate: c.DueDate, Status: c.Status, SourceEventID: `P3-${run.RunType}-${run.rangeStart}`,\n} }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4920,
+        380
+      ],
+      "id": "93ca7aac-8f06-54d6-b08e-c1ee8655360c",
+      "name": "Split Created For DB"
+    },
+    {
+      "parameters": {
+        "tableId": "CUSTOMER_INVOICES",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ClientID",
+              "fieldValue": "={{ $json.ClientID }}"
+            },
+            {
+              "fieldId": "CustomerID",
+              "fieldValue": "={{ $json.CustomerID }}"
+            },
+            {
+              "fieldId": "InvoicePhase",
+              "fieldValue": "site_billing"
+            },
+            {
+              "fieldId": "XeroInvoiceID",
+              "fieldValue": "={{ $json.XeroInvoiceID }}"
+            },
+            {
+              "fieldId": "XeroInvoiceNumber",
+              "fieldValue": "={{ $json.XeroInvoiceNumber }}"
+            },
+            {
+              "fieldId": "Amount",
+              "fieldValue": "={{ $json.Amount }}"
+            },
+            {
+              "fieldId": "LineAmountType",
+              "fieldValue": "Exclusive"
+            },
+            {
+              "fieldId": "TaxType",
+              "fieldValue": "OUTPUT"
+            },
+            {
+              "fieldId": "InvoiceDate",
+              "fieldValue": "={{ $json.InvoiceDate }}"
+            },
+            {
+              "fieldId": "DueDate",
+              "fieldValue": "={{ $json.DueDate }}"
+            },
+            {
+              "fieldId": "Status",
+              "fieldValue": "={{ $json.Status }}"
+            },
+            {
+              "fieldId": "SourceEventID",
+              "fieldValue": "={{ $json.SourceEventID }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        5180,
+        380
+      ],
+      "id": "5d26be5d-d8e7-544e-98a1-034dd8ba8541",
+      "name": "Create CUSTOMER_INVOICES Row",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---- e-mail layout helpers: label and value tables, one money format, Australian dates ----\nconst au = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };\nconst money = (n) => { const v = Number(n || 0); return (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };\nconst esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst noun = (n, one, many) => `${n} ${n === 1 ? one : many}`;\nconst INK = '#1a1a1a', MUTE = '#6b7280', LINE = '#eceef1', GOOD = '#2e7d5b', WARN = '#b26a00', BAD = '#c62828';\nconst toneColor = (t) => (t === 'bad' ? BAD : t === 'warn' ? WARN : t === 'ok' ? GOOD : INK);\nconst sectionHtml = (title) => `<p style=\"margin:26px 0 6px;color:#1b2a41;font-size:13px;font-weight:700;letter-spacing:0.3px;text-transform:uppercase;border-bottom:2px solid #3ea08f;padding-bottom:6px;\">${esc(title)}</p>`;\n// rows: [{ l: label, v: value, n: optional small line under the row, tone: 'ok' | 'warn' | 'bad', big: true }]\nconst kvHtml = (rows) => `<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">${rows.map((r) => {\n  const edge = r.n ? '' : `border-bottom:1px solid ${LINE};`;\n  return `<tr><td style=\"padding:9px 12px 9px 0;${edge}color:${MUTE};font-size:13px;vertical-align:top;\">${esc(r.l)}</td><td align=\"right\" style=\"padding:9px 0;${edge}color:${toneColor(r.tone)};font-size:${r.big ? 20 : 14}px;font-weight:${r.big ? 700 : 600};vertical-align:top;white-space:${String(r.v).length > 40 ? 'normal' : 'nowrap'};\">${esc(r.v)}</td></tr>${r.n ? `<tr><td colspan=\"2\" style=\"padding:0 0 9px;border-bottom:1px solid ${LINE};color:${MUTE};font-size:12px;line-height:1.45;\">${esc(r.n)}</td></tr>` : ''}`;\n}).join('')}</table>`;\nconst kvText = (rows) => rows.map((r) => `${String(r.l).length >= 38 ? String(r.l) + '  ' : String(r.l).padEnd(38)}${r.v}${r.n ? `\\n  ${r.n}` : ''}`).join('\\n');\n// a grid with a header row: cols = [{ h: heading, align: 'left' | 'right', w: optional width in px }], rows = arrays of cells; a cell is a string or { t: text, tone, bold }\nconst gridHtml = (cols, rows) => `<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>${cols.map((c) => `<td${c.w ? ` width=\"${c.w}\"` : ''} align=\"${c.align || 'left'}\" style=\"padding:7px ${c.align === 'right' ? '0 7px 10px' : '10px 7px 0'};border-bottom:1px solid #d9dde3;color:${MUTE};font-size:11px;font-weight:600;letter-spacing:0.3px;text-transform:uppercase;\">${esc(c.h)}</td>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((cell, i) => { const o = typeof cell === 'object' && cell !== null ? cell : { t: cell }; const c = cols[i]; return `<td align=\"${c.align || 'left'}\" style=\"padding:8px ${c.align === 'right' ? '0 8px 10px' : '10px 8px 0'};border-bottom:1px solid ${LINE};color:${toneColor(o.tone)};font-size:13px;${o.bold ? 'font-weight:600;' : ''}vertical-align:top;\">${esc(o.t)}</td>`; }).join('')}</tr>`).join('')}</table>`;\nconst gridText = (cols, rows) => [cols.map((c) => c.h).join('  |  '), ...rows.map((r) => r.map((cell) => (typeof cell === 'object' && cell !== null ? cell.t : cell)).join('  |  '))].join('\\n');\nconst mutedHtml = (t) => `<p style=\"margin:10px 0 0;color:${MUTE};font-size:12px;line-height:1.5;\">${esc(t)}</p>`;\nconst shell = (width, accent, titleBar, body, footerHtml) => `<!DOCTYPE html>\n<html><body style=\"margin:0;padding:0;background-color:#f4f5f7;font-family:'Segoe UI',Roboto,Arial,sans-serif;\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#f4f5f7;padding:32px 0;\">\n<tr><td align=\"center\">\n<table role=\"presentation\" width=\"${width}\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,0.08);\">\n<tr><td style=\"background-color:#1b2a41;padding:26px 40px;\">\n<span style=\"color:#ffffff;font-size:19px;font-weight:600;letter-spacing:0.2px;\">Demo Waste Services</span>\n</td></tr>\n<tr><td style=\"background-color:${accent};padding:10px 40px;\">\n<span style=\"color:#ffffff;font-size:13px;font-weight:600;letter-spacing:0.5px;text-transform:uppercase;\">${esc(titleBar)}</span>\n</td></tr>\n<tr><td style=\"padding:6px 40px 26px;\">\n${body}\n</td></tr>\n<tr><td style=\"background-color:#f8f9fa;padding:20px 40px;border-top:1px solid #eee;\">\n<p style=\"margin:0;color:#9ca3af;font-size:12px;line-height:1.5;\">${footerHtml}</p>\n</td></tr>\n</table>\n</td></tr>\n</table>\n</body></html>`;\n// Everything that happened in this run, in one place: drives the summary e-mail, the audit row and any exception.\nconst safeFirst = (n) => { try { const f = $(n).first(); return f ? f.json : null; } catch (e) { return null; } };\nconst safeAll = (n) => { try { return $(n).all().map((i) => i.json); } catch (e) { return []; } };\nconst b = safeFirst('Build Invoices (Legacy Parity)') || {};\nconst run = b.run || safeFirst('Normalize Run Params') || {};\nconst gs = safeFirst('Collect GS-20 Results') || { passed: [], gsHeld: [], gsWarnings: [] };\nconst px = safeFirst('Parse Xero Results') || { created: [], failed: [] };\nconst dbRes = safeAll('Create CUSTOMER_INVOICES Row');\n\nconst created = px.created || [];\nconst dbFailed = [];\ncreated.forEach((c, i) => { const r = dbRes[i]; if (r && r.error) dbFailed.push({ ...c, error: String(r.error.message || r.error).slice(0, 300) }); });\nconst held = [...(b.held || []), ...(gs.gsHeld || [])];\nconst failed = px.failed || [];\nconst already = b.alreadyInvoiced || [];\nconst duplicates = b.duplicates || [];                                   // the same item and service date billed on two invoices of one customer\nconst partials = (b.ready || []).filter((r) => r.Partial);              // invoices built without lines that were already billed on another invoice\nconst review = b.review || [];\n// rows skipped for missing data are shown in the e-mail, not only kept in the output\nconst notInvoiced = (Array.isArray(b.skipped) ? b.skipped : []).filter((s) => s && typeof s === 'object' && s.reason !== 'GREASE_TRAP_EXCLUDED').map((s) => ({ ...s, reason: String(s.reason || 'UNKNOWN_REASON').replace(/\\s+/g, ' ').slice(0, 60), niId: String(s.CustomerID || s.SupplierCustomerID || '?').replace(/\\s+/g, ' ').slice(0, 40) }));\nconst totalExGst = Math.round(created.reduce((s, c) => s + Number(c.SubTotal || 0), 0) * 100) / 100;\n// a skipped customer or a double-billed line is never silent\nconst problemCount = held.length + failed.length + dbFailed.length + already.length + duplicates.length + notInvoiced.length;\nconst problemSeverity = failed.length || dbFailed.length ? 'CRITICAL' : (held.length || already.length || duplicates.length || notInvoiced.length ? 'WARNING' : 'INFO');\nconst MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];\nconst longDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };\nconst wlabel = run.RunType === 'W1' ? 'Invoice 1' : 'Invoice 2';\nconst period = `${longDate(run.rangeStart)} to ${longDate(run.rangeEnd)}`;\nconst dry = run.DryRun === true;\nconst title = `${dry ? '[DRY RUN] ' : ''}Fortnightly invoicing: ${wlabel}, ${period}`;\nconst headline = dry\n  ? `Dry run: ${(b.ready || []).length} invoice(s) would be created (${partials.length} without already billed lines), ${held.length} held, ${already.length} already invoiced, ${duplicates.length} double billed line(s)`\n  : `${created.length} draft invoice${created.length === 1 ? '' : 's'} ready for review (${money(totalExGst)} excluding GST)${problemCount ? `, ${problemCount} need${problemCount === 1 ? 's' : ''} attention` : ''}`;\n\n// ---------------------------------------------------------------- display\nconst WORDS = { AMBIGUOUS_CONTACT: 'More than one Xero contact matches', CONTACT_NAME_MISMATCH: 'Xero contact name does not match', LINE_WITHOUT_ACCOUNT: 'A line has no sales account',\n  MISSING_OR_ZERO_PRICE: 'A price is missing or zero', NO_ACTIVE_CONTRACT: 'No active contract', NO_XERO_CONTACT: 'No Xero contact for the supplier number', PARTIAL_QUANTITY_BILLED: 'Some bins are already billed',\n  SUPPLIER_ID_SHARED_BY_CUSTOMERS: 'Supplier number used by two customers', GS20_CRITICAL: 'Data check failed', BILLED_ONCE_PER_RUN: 'No fixed day, billed once', FRACTIONAL_FREQUENCY: 'Pickup date needed',\n  ON_CALL_NOT_BILLED: 'On call, not billed', NOT_DUE_THIS_PERIOD: 'Not due this period', NO_BILLABLE_LINES: 'No billable lines', NO_SUPPLIER_CUSTOMER_ID: 'No supplier customer number', XERO_ERROR: 'Rejected by Xero' };\nconst word = (c) => WORDS[c] || String(c || '').replace(/_/g, ' ').toLowerCase().replace(/^./, (x) => x.toUpperCase());\nconst readable = (s) => String(s ?? '').replace(/ \\(legacy behaviour\\)/g, '').replace(/ - legacy rule: 0\\.5 = alternate weeks, 0\\.25 = once per run/g, '')\n  .replace(/No active CONTRACT_MASTER row/g, 'No active contract').replace(/(\\d{4})-(\\d{2})-(\\d{2})/g, '$3/$2/$1');\nconst names = new Map([...safeAll('Supabase - Get Active Customers').filter((x) => x && x.CustomerID).map((x) => [x.CustomerID, x.SiteName || '']), ...(b.ready || []).map((r) => [r.CustomerID, r.ContactName])]);\nconst who = (id, name) => `${id || ''} ${name || names.get(id) || ''}`.trim();\nconst reviewDetail = (r) => {\n  let m = String(r.detail).match(/^(\\S+) freq '(.*?)' day '(.*?)' \\$([\\d.]+) - no collection dates/);\n  if (m) return `${m[1]}, ${money(m[4])}: no fixed collection day`;\n  m = String(r.detail).match(/^(\\S+) freq ([\\d.]+) day '(.*?)' \\$([\\d.]+)/);\n  if (m) return `${m[1]}, ${money(m[4])}, ${m[3]}: ${Number(m[2]) === 0.5 ? 'fortnightly' : Number(m[2]) === 0.25 ? 'monthly' : 'frequency ' + m[2]}, no pickup date on file`;\n  return readable(r.detail);\n};\nconst section = (name, cols, rows, note) => (rows.length ? sectionHtml(`${name} (${rows.length})`) + gridHtml(cols, rows.slice(0, 100)) + (rows.length > 100 ? mutedHtml(`and ${rows.length - 100} more`) : '') + (note ? mutedHtml(note) : '') : '');\nconst heldRows = held.map((h) => [who((h.CustomerIDs || []).join(', '), h.ContactName), { t: word(h.code), bold: true }, readable(h.detail)]);\nconst failedRows = failed.map((f) => [who(f.CustomerID, f.ContactName), String(f.error)]);\nconst dbRows = dbFailed.map((f) => [who(f.CustomerID, f.ContactName), f.XeroInvoiceNumber || '', String(f.error)]);\nconst alreadyRows = already.map((a) => [who(a.CustomerID, a.ContactName), (a.existing || []).map((e) => `${e.InvoiceNumber} (${String(e.Status || '').toLowerCase()})`).join(', ') || word(a.reason), money(a.expectedSubTotal)]);\nconst partialRows = partials.map((r) => [who(r.CustomerID, r.ContactName), readable(r.Partial.coveredLines.map((c) => `${c.ServiceDate} on ${c.BilledOn.join('/')}`).join('; ')), money(r.Partial.leftOutAmount)]);\nconst dupRows = duplicates.map((d) => [who(d.CustomerID, d.ContactName), readable(`${d.ItemCode} ${d.ServiceDate}`), d.Invoices.map((i) => `${i.InvoiceNumber} (${String(i.Status || '').toLowerCase()})`).join(' + ')]);\nconst niRows = notInvoiced.map((s) => [who(s.niId), s.wasteType || '', word(s.reason)]);\nconst reviewRows = review.map((r) => [who(r.CustomerID), word(r.kind), reviewDetail(r)]);\nconst createdRows = created.map((c) => [who(c.CustomerID, c.ContactName), c.XeroInvoiceNumber || '', money(c.SubTotal)]);\nconst summaryRows = [\n  { l: dry ? 'Draft invoices that would be created' : 'Draft invoices created', v: String(dry ? (b.ready || []).length : created.length) },\n  { l: 'Total excluding GST', v: money(dry ? (b.ready || []).reduce((t, r) => t + Number(r.SubTotal || 0), 0) : totalExGst) },\n  { l: 'Items needing your attention', v: String(problemCount), tone: problemCount ? 'bad' : 'ok' },\n];\nconst C3 = (a, b2, c, cw) => [{ h: a }, { h: b2, w: cw || 180 }, { h: c, align: 'right', w: 90 }];\nconst body = [\n  `<p style=\"margin:22px 0 4px;color:#1b2a41;font-size:16px;font-weight:700;\">${esc(title)}</p><p style=\"margin:0;color:#3d3d3d;font-size:14px;line-height:1.55;\">${esc(headline)}</p>`,\n  sectionHtml('Summary'), kvHtml(summaryRows), mutedHtml('Every invoice is a draft in Xero for your review. Nothing is sent to customers.'),\n  section('Held: please decide', [{ h: 'Customer', w: 180 }, { h: 'Why', w: 160 }, { h: 'Detail' }], heldRows),\n  section('Rejected by Xero', [{ h: 'Customer', w: 200 }, { h: 'Reason' }], failedRows),\n  section('In Xero but not recorded by the system', [{ h: 'Customer' }, { h: 'Invoice', w: 90 }, { h: 'Error' }], dbRows),\n  section('Not created: everything is already billed', C3('Customer', 'Existing invoice', 'Expected'), alreadyRows, 'Check these: the expected amount is shown.'),\n  section('Billed twice', [{ h: 'Customer' }, { h: 'Item and service date', w: 170 }, { h: 'On invoices', w: 200 }], dupRows),\n  section('Not invoiced: check the master data', [{ h: 'Customer' }, { h: 'Waste', w: 80 }, { h: 'Why', w: 220 }], niRows),\n  section('Left out, already on an earlier invoice', C3('Customer', 'Service dates', 'Left out'), partialRows),\n  section('Billing notes', [{ h: 'Customer', w: 190 }, { h: 'What', w: 150 }, { h: 'Detail' }], reviewRows),\n  section('Draft invoices', C3('Customer', 'Invoice', 'Ex GST', 110), createdRows),\n].join('');\nconst html = shell(680, problemCount ? '#e08e0b' : '#3ea08f', dry ? 'Dry run: nothing was created' : 'Customer invoicing run', body, `Demo Waste Services Accounts &middot; Fortnightly invoicing report for ${esc(period)}.`);\nconst textRows = (name, rows) => (rows.length ? ['', `${name.toUpperCase()} (${rows.length})`, ...rows.map((r) => r.map((x) => (x && typeof x === 'object' ? x.t : x)).join(' | '))] : []);\nconst text = [title, headline, '', kvText(summaryRows),\n  ...textRows('Held: please decide', heldRows), ...textRows('Rejected by Xero', failedRows), ...textRows('In Xero but not recorded by the system', dbRows),\n  ...textRows('Not created, already billed', alreadyRows), ...textRows('Billed twice', dupRows), ...textRows('Not invoiced', niRows), ...textRows('Left out, already billed', partialRows),\n  ...textRows('Billing notes', reviewRows), ...textRows('Draft invoices', createdRows)].join('\\n');\nreturn [{ json: {\n  ClientID: run.ClientID, RunType: run.RunType, rangeStart: run.rangeStart, rangeEnd: run.rangeEnd, AsOfDate: run.AsOfDate, DryRun: dry, Force: run.Force === true, RentWeeks: run.RentWeeks === undefined ? 'LEGACY' : run.RentWeeks, OnlyCustomerIDs: run.OnlyCustomerIDs || [],\n  counts: { created: created.length, held: held.length, failed: failed.length, dbFailed: dbFailed.length, alreadyInvoiced: already.length, duplicates: duplicates.length, notInvoiced: notInvoiced.length, partial: partials.length, wouldCreate: (b.ready || []).length, review: review.length, totalExGst },\n  problemCount, problemSeverity, headline, EmailSubject: `${dry ? '[DRY RUN] ' : ''}Fortnightly invoices (${wlabel}, ${period}): ${headline}`, EmailHtml: html, EmailBody: text,\n  AuditMessage: `P3 ${run.RunType} ${run.rangeStart}..${run.rangeEnd}: ${headline}`,\n  problemMessage: `Fortnightly invoicing (${wlabel}, ${period}) needs a look: ${[\n    held.length && `${held.length} held for a decision`,\n    failed.length && `${failed.length} rejected by Xero`,\n    dbFailed.length && `${dbFailed.length} in Xero but not recorded by the system`,\n    already.length && `${already.length} not created because already billed`,\n    duplicates.length && `${duplicates.length} line(s) billed twice`,\n    notInvoiced.length && `${notInvoiced.length} not invoiced`,\n  ].filter(Boolean).join(', ') || 'see the summary'}. The invoicing summary e-mail lists each one.`,\n  problemPayload: { held, failed, dbFailed, alreadyInvoiced: already, duplicates, ...(notInvoiced.length ? { notInvoiced } : {}) },\n  created, held, failed, dbFailed, alreadyInvoiced: already, duplicates, notInvoiced, partials: partials.map((r) => ({ CustomerID: r.CustomerID, ContactName: r.ContactName, SubTotal: r.SubTotal, ...r.Partial })), review, skipped: b.skipped || [], notes: b.notes || [], gs20Warnings: gs.gsWarnings || [],\n  preview: dry ? (b.ready || []) : undefined,\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5440,
+        300
+      ],
+      "id": "3c7db6ca-9477-563e-b0b7-5e579c1c99be",
+      "name": "Build Run Summary"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.DryRun }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5700,
+        300
+      ],
+      "id": "521c2f7e-eb9d-54d4-8830-bf0b499c9b4d",
+      "name": "Summary Is Dry Run?"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5960,
+        220
+      ],
+      "id": "1dc493d2-e111-5550-bcf6-c170d1950138",
+      "name": "Dry Run Result"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.problemCount }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5960,
+        380
+      ],
+      "id": "e92c6593-0591-5eb2-84d0-69d4d7ff6ba7",
+      "name": "Any Problems?"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Core - Revenue Automation"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.problemSeverity }}"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": "CUSTOMER_INVOICES"
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.RunType + ' ' + $('Build Run Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.problemMessage }}"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $('Build Run Summary').first().json.problemPayload }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6220,
+        460
+      ],
+      "id": "85745bb3-a694-51e4-bbe8-50375130e0dc",
+      "name": "Build Exception - Run Problems"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        6480,
+        460
+      ],
+      "id": "cca1cbe7-0642-589f-9ddc-6732ab0729f8",
+      "name": "Raise Exception - Run Problems"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Core - Revenue Automation"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "INFO"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": "CUSTOMER_INVOICES"
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.RunType + ' ' + $('Build Run Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.AuditMessage }}"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ { counts: $('Build Run Summary').first().json.counts, created: $('Build Run Summary').first().json.created.map(c => c.XeroInvoiceNumber), held: $('Build Run Summary').first().json.held.map(h => h.CustomerIDs + ' ' + h.code) } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6740,
+        380
+      ],
+      "id": "4aaf6718-1970-56b5-b35c-e483b4673c65",
+      "name": "Build Audit Entry - Run Complete"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        7000,
+        380
+      ],
+      "id": "dc2e9c9a-95b8-5467-b705-a613bf1f4dba",
+      "name": "Log Audit - Run Complete"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "MAILGUN"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "api_key"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        7260,
+        380
+      ],
+      "id": "29e41e3f-cc3a-5bf1-972b-a1faec1640a4",
+      "name": "Request - Mailgun API Key"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        7520,
+        380
+      ],
+      "id": "d2446e8a-f2ee-5765-a5ae-fd45dfd2187d",
+      "name": "Get Mailgun API Key"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "MAILGUN"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "sending_domain"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        7780,
+        380
+      ],
+      "id": "f358cbac-3c4c-5241-8000-60084a05c80c",
+      "name": "Request - Mailgun Domain"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        8040,
+        380
+      ],
+      "id": "800b25d4-8387-5ecb-9192-b4bad80a9b11",
+      "name": "Get Mailgun Domain"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "Provider",
+              "type": "string",
+              "value": "NOTIFY"
+            },
+            {
+              "id": "a3",
+              "name": "CredentialKey",
+              "type": "string",
+              "value": "owner_email"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        8300,
+        380
+      ],
+      "id": "f3e1b7d1-12f1-5374-91de-2f29ec76fe42",
+      "name": "Request - Owner Email"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CREDENTIAL_LOOKUP_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        8560,
+        380
+      ],
+      "id": "8c189b91-250c-5c4f-a317-b3107f3ad243",
+      "name": "Get Owner Email"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "mode": "runOnceForAllItems",
+        "jsCode": "const apiKey = $('Get Mailgun API Key').first().json.value;\nconst b64 = Buffer.from('api:' + apiKey).toString('base64');\nreturn [{ json: { authHeader: 'Basic ' + b64 } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8820,
+        380
+      ],
+      "id": "6a1ff780-0b99-563b-ab07-17960200f97c",
+      "name": "Build Mailgun Auth Header"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.mailgun.net/v3/' + $('Get Mailgun Domain').first().json.value + '/messages' }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ $('Build Mailgun Auth Header').first().json.authHeader }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "=Demo Waste Services Reports <reports@{{ $('Get Mailgun Domain').first().json.value }}>"
+            },
+            {
+              "name": "to",
+              "value": "={{ $('Get Owner Email').first().json.value }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $('Build Run Summary').first().json.EmailSubject }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $('Build Run Summary').first().json.EmailBody }}"
+            },
+            {
+              "name": "html",
+              "value": "={{ $('Build Run Summary').first().json.EmailHtml }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        9080,
+        380
+      ],
+      "id": "fe11362a-b080-5e74-b9d7-9936df9d202f",
+      "name": "Mailgun - Send Run Summary",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Core - Revenue Automation"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "WARNING"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Build Run Summary').first().json.RunType + ' ' + $('Build Run Summary').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "=The invoicing summary e-mail could not be sent. The drafts in Xero are not affected. ({{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'unknown error' }})"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $('Build Run Summary').first().json.counts }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        9340,
+        460
+      ],
+      "id": "7ec3be21-333b-5c9e-8295-156449c23caf",
+      "name": "Build Exception - Summary Email Failed"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        9600,
+        460
+      ],
+      "id": "6bfef9de-d220-5f92-9309-eb72a34ef226",
+      "name": "Raise Exception - Summary Email Failed"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ClientID",
+              "type": "string",
+              "value": "={{ $('Normalize Run Params').first().json.ClientID }}"
+            },
+            {
+              "id": "a2",
+              "name": "WorkflowName",
+              "type": "string",
+              "value": "P3-Core - Revenue Automation"
+            },
+            {
+              "id": "a3",
+              "name": "WorkflowRunID",
+              "type": "string",
+              "value": "={{ $execution.id }}"
+            },
+            {
+              "id": "a4",
+              "name": "Severity",
+              "type": "string",
+              "value": "CRITICAL"
+            },
+            {
+              "id": "a5",
+              "name": "SourceTable",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "a6",
+              "name": "SourceRecordID",
+              "type": "string",
+              "value": "={{ $('Normalize Run Params').first().json.rangeStart }}"
+            },
+            {
+              "id": "a7",
+              "name": "Message",
+              "type": "string",
+              "value": "=Invoicing did not run: Xero could not be read, so no invoice was created. It has to be run again. ({{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'unknown error' }})"
+            },
+            {
+              "id": "a8",
+              "name": "SourcePayload",
+              "type": "object",
+              "value": "={{ $json }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1800,
+        560
+      ],
+      "id": "aef254d3-263d-504e-a36d-cb15e6699958",
+      "name": "Build Exception - Xero Read Failed"
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_EXCEPTION_AUDIT_WORKFLOW_ID"
+        },
+        "mode": "once"
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        2060,
+        560
+      ],
+      "id": "5b75cf44-8eea-5182-b1c2-b8e914b35f51",
+      "name": "Raise Exception - Xero Read Failed"
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "CUSTOMER_INVOICES",
+        "returnAll": true,
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "ClientID",
+              "condition": "eq",
+              "keyValue": "={{ $('Normalize Run Params').first().json.ClientID }}"
+            },
+            {
+              "keyName": "SourceEventID",
+              "condition": "eq",
+              "keyValue": "={{ 'P3-' + $('Normalize Run Params').first().json.RunType + '-' + $('Normalize Run Params').first().json.rangeStart }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        520
+      ],
+      "id": "4c3f5a01-cfe7-57e0-b714-d1b544aaaa63",
+      "name": "Supabase - Get Run Ledger",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Run Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Run Params": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Active Customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Active Customers": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Active Services",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Active Services": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Active Contracts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Active Contracts": {
+      "main": [
+        [
+          {
+            "node": "Supabase - Get Run Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Get All Contacts": {
+      "main": [
+        [
+          {
+            "node": "Xero - Get Existing Invoices In Window",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Exception - Xero Read Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Get Existing Invoices In Window": {
+      "main": [
+        [
+          {
+            "node": "Build Invoices (Legacy Parity)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Exception - Xero Read Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Invoices (Legacy Parity)": {
+      "main": [
+        [
+          {
+            "node": "Is Dry Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Xero Read Failed": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Xero Read Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Dry Run?": {
+      "main": [
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Any Ready Invoices?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Ready Invoices?": {
+      "main": [
+        [
+          {
+            "node": "Prepare GS-20 Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare GS-20 Inputs": {
+      "main": [
+        [
+          {
+            "node": "Run GS-20 Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run GS-20 Validation": {
+      "main": [
+        [
+          {
+            "node": "Collect GS-20 Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect GS-20 Results": {
+      "main": [
+        [
+          {
+            "node": "Any Passed GS-20?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Passed GS-20?": {
+      "main": [
+        [
+          {
+            "node": "Batch For Xero",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch For Xero": {
+      "main": [
+        [
+          {
+            "node": "Xero - Create Draft Invoices (Batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xero - Create Draft Invoices (Batch)": {
+      "main": [
+        [
+          {
+            "node": "Parse Xero Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Xero Results": {
+      "main": [
+        [
+          {
+            "node": "Any Created?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Created?": {
+      "main": [
+        [
+          {
+            "node": "Split Created For DB",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Created For DB": {
+      "main": [
+        [
+          {
+            "node": "Create CUSTOMER_INVOICES Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create CUSTOMER_INVOICES Row": {
+      "main": [
+        [
+          {
+            "node": "Build Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Run Summary": {
+      "main": [
+        [
+          {
+            "node": "Summary Is Dry Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summary Is Dry Run?": {
+      "main": [
+        [
+          {
+            "node": "Dry Run Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Any Problems?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Problems?": {
+      "main": [
+        [
+          {
+            "node": "Build Exception - Run Problems",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Audit Entry - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Run Problems": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Run Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Raise Exception - Run Problems": {
+      "main": [
+        [
+          {
+            "node": "Build Audit Entry - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Audit Entry - Run Complete": {
+      "main": [
+        [
+          {
+            "node": "Log Audit - Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Audit - Run Complete": {
+      "main": [
+        [
+          {
+            "node": "Request - Mailgun API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Mailgun API Key": {
+      "main": [
+        [
+          {
+            "node": "Get Mailgun API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Mailgun API Key": {
+      "main": [
+        [
+          {
+            "node": "Request - Mailgun Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Mailgun Domain": {
+      "main": [
+        [
+          {
+            "node": "Get Mailgun Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Mailgun Domain": {
+      "main": [
+        [
+          {
+            "node": "Request - Owner Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request - Owner Email": {
+      "main": [
+        [
+          {
+            "node": "Get Owner Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Owner Email": {
+      "main": [
+        [
+          {
+            "node": "Build Mailgun Auth Header",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Mailgun Auth Header": {
+      "main": [
+        [
+          {
+            "node": "Mailgun - Send Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mailgun - Send Run Summary": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Build Exception - Summary Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Exception - Summary Email Failed": {
+      "main": [
+        [
+          {
+            "node": "Raise Exception - Summary Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase - Get Run Ledger": {
+      "main": [
+        [
+          {
+            "node": "Xero - Get All Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Australia/Sydney"
+  },
+  "active": false
+}
