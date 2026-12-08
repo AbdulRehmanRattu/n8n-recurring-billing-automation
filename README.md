@@ -23,16 +23,11 @@ These are sanitized exports of a live billing automation built for a waste manag
 flowchart LR
     S[Schedule<br/>12th and 26th] --> C[Invoice generation]
     R[Supplier daily report] --> U[Usage reconciliation]
-    DB[(Supabase<br/>master data and invoice ledger)] <--> C
-    DB --> U
-    C --> V[Validation sub-workflow]
     C -- draft invoices --> X[Xero]
     U -- overweight lines --> X
-    C --> L[Exception and audit log]
-    U --> L
-    C --> M[Summary e-mail]
-    U --> M
 ```
+
+Both workflows read master data and the invoice ledger from Supabase, record exceptions in a shared log and e-mail a summary of what they did. Invoice generation also sends every invoice through a validation sub-workflow first.
 
 ## 1. Fortnightly schedule
 
